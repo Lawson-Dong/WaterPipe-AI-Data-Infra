@@ -1,7 +1,5 @@
 """ManiSkill CPU agent and procedural one- or two-arm classic UR5 scene."""
 
-from pathlib import Path
-
 import numpy as np
 import sapien
 import torch
@@ -17,8 +15,9 @@ from mani_skill.utils.structs.types import SimConfig
 from robotics_model.ur5.assets.geometry import FINGERS
 from robotics_model.ur5.assets.urdf import urdf_path
 from robotics_model.ur5.robot_config import SPEC, TORQUE
-from ...types import HALF_SIZE, GOAL_MARKER_RADIUS
-from ...sampling import sample_scene
+from simulation_backend.paths import CACHE
+from simulation_backend.sampling import sample_scene
+from simulation_backend.types import HALF_SIZE, GOAL_MARKER_RADIUS
 
 SCENE_ID = "WaterPipeUR5-v1"
 
@@ -26,7 +25,7 @@ SCENE_ID = "WaterPipeUR5-v1"
 @register_agent()
 class UR5Agent(BaseAgent):
     uid = "waterpipe_ur5"
-    urdf_path = urdf_path(Path(__file__).resolve().parents[3] / ".cache" / "models")
+    urdf_path = urdf_path(CACHE / "models")
     disable_self_collisions = True
     urdf_config = dict(
         _materials=dict(rubber=dict(static_friction=2., dynamic_friction=2., restitution=0.)),

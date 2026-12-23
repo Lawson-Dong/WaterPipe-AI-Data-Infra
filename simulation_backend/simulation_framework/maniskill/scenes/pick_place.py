@@ -5,7 +5,7 @@ from mani_skill.envs.tasks.tabletop.pick_cube import PickCubeEnv
 from mani_skill.utils.registration import register_env
 from mani_skill.utils.structs.pose import Pose
 
-from ...types import ENV_IDS
+from simulation_backend.types import ENV_IDS
 
 
 @register_env(ENV_IDS["pick_place"], max_episode_steps=200)

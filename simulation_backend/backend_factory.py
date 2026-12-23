@@ -6,8 +6,8 @@ from .backend_interface import BaseSimulationBackend
 from .types import Config
 
 BACKENDS = {
-    "maniskill": ("maniskill.adapter", "ManiSkillBackend"),
-    "mujoco": ("mujoco.adapter", "MuJoCoBackend"),
+    "maniskill": ("simulation_framework.maniskill.adapter", "ManiSkillBackend"),
+    "mujoco": ("physics_engine.mujoco.adapter", "MuJoCoBackend"),
 }
 
 

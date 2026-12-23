@@ -3,7 +3,7 @@
 import numpy as np
 
 from robotics_model.common.spec import RobotSpec
-from ..types import ObjectState, RobotState
+from simulation_backend.types import ObjectState, RobotState
 
 
 def pose_array(pose) -> np.ndarray:

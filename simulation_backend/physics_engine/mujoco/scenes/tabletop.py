@@ -1,14 +1,13 @@
 """Construct an MJCF scene with no downloaded meshes or textures."""
 
+from importlib import import_module
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 import numpy as np
 
 from configs.camera import overview
-
-from importlib import import_module
 from robotics_model.common.spec import RobotSpec
-from ...types import HALF_SIZE, GOAL_MARKER_RADIUS
+from simulation_backend.types import HALF_SIZE, GOAL_MARKER_RADIUS
 
 
 def build_scene(arms: int, hz: int, spec: RobotSpec) -> str:

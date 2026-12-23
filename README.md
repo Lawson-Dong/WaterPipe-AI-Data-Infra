@@ -115,48 +115,69 @@ with h5py.File(path, "r") as h:
 
 ## 3. 架构与模块
 
+### 仿真框架与物理引擎
+
+分类依据是 **WaterPipe 直接调用哪一层软件**。同一物理引擎可以被不同框架使用，目录按适配器实际调用的接口划分。命令行只需指定 `--backend maniskill` 或 `--backend mujoco`。
+
+| 类别 | 适配器的职责 | 当前实现 |
+| --- | --- | --- |
+| 仿真框架（Simulation Framework） | 复用框架提供的机器人、任务注册、环境生命周期和场景管理，转换多智能体动作、观测与接触信息 | [ManiSkill 3](simulation_backend/simulation_framework/maniskill/adapter.py) 通过 Gym 创建任务，底层使用 SAPIEN 和 PhysX。v3 的 [CPUScene](simulation_backend/simulation_framework/maniskill/cpu.py) 在框架场景内推进位置驱动、读取接触冲量和状态，v1/v2 保留 Gym 步进 |
+| 通用物理引擎（Physics Engine） | 直接用物理引擎 SDK 建立场景、配置执行器、推进物理步、读取约束力和原始状态 | [MuJoCo](simulation_backend/physics_engine/mujoco/adapter.py) 的[桌面场景](simulation_backend/physics_engine/mujoco/scenes/tabletop.py) 按型号加载 `robotics_model.<robot_id>.assets.mjcf`，使用原生位置执行器和 `mj_step` |
+
 ```mermaid
 flowchart TB
-    Main["main.py"] --> Runner["L4 · data_collection.runner"]
-    Runner --> Factory["L2 · backend_factory"]
-    Runner --> Registry["robotics_model.common.registry"]
-    Registry --> Panda["Panda 参数和策略"]
-    Registry --> UR["UR5 参数和策略"]
-    Panda --> Control["L3 · 共享逆运动学、抓放、双臂协调"]
-    UR --> Control
-    Control --> API["L2 · BaseSimulationBackend / types / tasks"]
-    Runner --> API
-    Factory --> MS["ManiSkill Adapter"]
-    Factory --> MJ["MuJoCo Adapter"]
-    MS -.-> API
-    MJ -.-> API
-    Assets["robotics_model / assets"] --> MS
-    Assets --> MJ
-    MS --> PhysX["L1 · SAPIEN / PhysX / ModernGL"]
-    MJ --> SDK["L1 · MuJoCo SDK / OpenGL"]
-    PhysX --> HW["L0 · CPU / 核显 / 存储"]
-    SDK --> HW
-    API --> Record["L4 · 轨迹 / HDF5 / CSV"]
-    Record --> Quality["质量检查及统计"]
-    Record --> Replay["同引擎回放"]
+    Main["main.py"] --> Runner["data_collection.runner · 采集调度"]
+    Runner --> Registry["robotics_model.common.registry · 选择型号和策略"]
+    Registry --> Policy["Panda / UR5 · 单臂和双臂策略"]
+    Policy --> Motion["robotics_model.common · 逆运动学和运动规划"]
+    Motion -->|读取状态并计算动作| API["BaseSimulationBackend · 统一接口"]
+    Runner -->|reset / step / render| API
+    Runner --> Factory["backend_factory.create_backend"]
+    subgraph Backend["simulation_backend"]
+        Factory -->|maniskill| MS["simulation_framework / maniskill"]
+        Factory -->|mujoco| MJ["physics_engine / mujoco"]
+        MS -.->|实现| API
+        MJ -.->|实现| API
+        API --> Shared["types / tasks / window · 状态、任务判定和窗口"]
+    end
+    MS --> Framework["ManiSkill 3 · SAPIEN / PhysX"]
+    MJ --> Engine["MuJoCo SDK"]
+    MS --> Assets["robotics_model · 型号配置和模型资产"]
+    MJ --> Assets
+    Runner --> Record["trajectory · HDF5 v3"]
+    Record --> CSV["CSV 导出"]
+    Record --> Quality["校验与质量评估"]
+    Record --> Replay["同后端回放"]
     Replay --> Factory
 ```
+
+### 项目目录
 
 ```text
 ManiSkill3/
 ├── main.py
 ├── simulation_backend/
-│   ├── backend_interface.py   backend_factory.py   types.py
-│   ├── tasks.py   sampling.py   window.py
-│   ├── maniskill/   adapter.py   cpu.py   preview.py   scenes/
-│   └── mujoco/      adapter.py   scenes/
+│   ├── __init__.py   backend_interface.py   backend_factory.py
+│   ├── types.py   tasks.py   sampling.py   window.py   paths.py
+│   ├── simulation_framework/
+│   │   ├── __init__.py
+│   │   └── maniskill/
+│   │       ├── __init__.py   adapter.py   cpu.py   preview.py
+│   │       └── scenes/   __init__.py   air_handoff.py   pick_place.py   ur5.py
+│   └── physics_engine/
+│       ├── __init__.py
+│       └── mujoco/
+│           ├── __init__.py   adapter.py
+│           └── scenes/   __init__.py   tabletop.py
 ├── robotics_model/
 │   ├── common/   spec.py   registry.py   environment.py   policy.py   pick_place.py   two_robot.py
 │   ├── franka_panda/
-│   │   ├── assets/   robot_config.py
+│   │   ├── assets/   mjcf.py
+│   │   ├── robot_config.py
 │   │   └── control_algorithm/   single_arm/   dual_arm/
 │   └── ur5/
-│       ├── assets/   robot_config.py
+│       ├── assets/   geometry.py   mjcf.py   urdf.py
+│       ├── robot_config.py
 │       └── control_algorithm/   single_arm/   dual_arm/
 ├── data_collection/
 │   ├── runner.py   trajectory.py   validation.py   quality.py
@@ -165,11 +186,18 @@ ManiSkill3/
 ├── configs/   camera.py
 ├── tests/   test_backends.py   test_kinematics.py   acceptance.py
 ├── docs/   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
+├── LICENSE
 ├── README.md
 └── requirements.txt
 ```
 
-- **仿真后端**。工厂延迟加载适配器。接口负责状态、控制时钟和边界。ManiSkill 的 v3 CPU 路径读取已加载的 Agent 关节与原生接触冲量，向 PhysX 位置驱动写入目标并推进 ManiSkill 场景。旧版保留原有 Gym 步进。MuJoCo 使用官方 SDK、位置执行器和接触力。两个后端都只在重置时初始化自由方块。
+### 接口、工厂与依赖关系
+
+- [统一工厂](simulation_backend/backend_factory.py) 的 `BACKENDS` 按顺序注册 `maniskill` 和 `mujoco`。每项保存相对 `simulation_backend` 的模块路径和类名。`create_backend` 通过 `import_module` 加载选中的适配器。只导入公共 API、列出任务或离线检查数据时不会加载仿真 SDK。
+- 启动 ManiSkill 后，本机安装的 `pytorch_kinematics.mjcf` 会间接导入 `mujoco`。这条依赖链来自 ManiSkill 自身。此时 WaterPipe 只实例化 ManiSkill 适配器，物理计算仍由 PhysX 完成。
+- [公共接口](simulation_backend/backend_interface.py) 管理控制时钟、重置、步进、状态读取、渲染和关闭。[统一类型](simulation_backend/types.py) 定义配置、机器人状态、物体状态和动作结果。[任务判定](simulation_backend/tasks.py) 独立于适配器。两个后端只在重置时初始化自由方块。
+- [共享路径](simulation_backend/paths.py) 以项目根目录定位 `.cache/`。ManiSkill 默认使用其中的 `assets/`、`matplotlib/` 和 `models/`，原生查看器使用 `imgui.ini`。已有的 `MS_ASSET_DIR` 和 `MPLCONFIGDIR` 设置优先。更换运行目录不会改变默认缓存位置。
+- [机器人注册表](robotics_model/common/registry.py) 用 `ROBOTS` 查找型号参数，`policy_for` 按型号和任务加载策略。适配器读取模型配置和资产。控制算法从公共接口获取状态，返回动作给采集模块执行。控制和采集代码均无需判断后端分类。
 - **型号及算法**。型号配置定义关节顺序、限位、初始姿态、基座、TCP、夹爪和动作尺度。共享策略根据方块朝向选取夹持面，通过阻尼最小二乘法跟踪目标。模型策略分别设置阻尼、避让位置、下放和松爪过程。控制算法不导入仿真 SDK。
 - **UR5**。采用 [Universal Robots 经典 UR5 的标准 DH 参数](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/)，肩高 89.159 mm，两段臂长 425 和 392.25 mm，腕部偏移 109.15、94.65、82.3 mm。URDF 与 MJCF 共用关节坐标和几何定义。自制平行夹爪最大开口 80 mm，法兰到 TCP 为 103.4 mm。UR5e 的几何参数未使用。
 - **数据采集**。每条轨迹分批写入、完整性核验、独立评估、CSV 导出。HDF5 保留底层状态。训练、清洗、去重和客户交付尚未实现。
@@ -208,7 +236,7 @@ with create_backend("mujoco", config) as env:
 
 ## 4. 开发环境与验收
 
-[查看本机完整验收报告](docs/ACCEPTANCE.md)。复验 20/20 组通过，2000/2000 条成功。三种桌面放置任务的最大末帧误差为 0.317052 mm。
+[目录分层前的历史验收报告](docs/ACCEPTANCE.md)记录了当时的完整复验，20/20 组通过，2000/2000 条成功，三种桌面放置任务的最大末帧误差为 0.317052 mm。本次迁移使用回归测试和历史轨迹对照检查兼容性，未重新执行 2,000 条正式验收。
 
 本机为 Windows 11、Intel Core i5-13420H、Intel UHD 核显。现有虚拟环境包含 Python 3.11.15、ManiSkill 3.0.1、SAPIEN 3.0.3、MuJoCo 3.3.7、PyTorch 2.9.1 CPU 和 NumPy 1.26.4。无需 CUDA。本次没有更改虚拟环境或驱动。VS Code 解释器为 `.venv\Scripts\python.exe`，Jupyter 内核为 `Python 3.11 (ManiSkill3)`。
 
@@ -239,8 +267,27 @@ py -3.11 -m venv .venv
 
 ## 5. 如何继续扩展
 
+### 新增仿真框架
+
+1. 在 `simulation_backend/simulation_framework/<name>/` 新建包和 `adapter.py`，将框架专用任务、Agent 和环境注册放在该包的 `scenes/`。框架 SDK 在适配器加载时才导入。
+2. 继承 `BaseSimulationBackend`，通过框架创建、重置和关闭环境。将策略动作转成框架的单臂或多智能体动作，把批次观测、接触、时间和相机帧转成统一格式。可参照 [ManiSkill 适配器](simulation_backend/simulation_framework/maniskill/adapter.py)。
+3. 在唯一的 `BACKENDS` 末尾追加 `"<name>": ("simulation_framework.<name>.adapter", "ExampleBackend")`，再执行下方的联合检查。
+
+### 新增通用物理引擎
+
+1. 在 `simulation_backend/physics_engine/<name>/` 新建包和 `adapter.py`，在 `scenes/` 搭建桌面、方块、相机和执行器。按 `RobotSpec` 选择 `robotics_model/<id>/assets/` 下的模型生成器。
+2. 继承同一个 `BaseSimulationBackend`，按引擎物理频率和控制频率换算子步，将动作转为原生驱动指令，读取关节、TCP、雅可比、接触力与原始状态。可参照 [MuJoCo 适配器](simulation_backend/physics_engine/mujoco/adapter.py)。
+3. 在 `BACKENDS` 末尾追加 `"<name>": ("physics_engine.<name>.adapter", "ExampleBackend")`。保留已有注册顺序，批量验收会按注册顺序分组。
+
+### 两类后端的联合检查
+
+- 实现 `_reset`、`_advance`、`_read`、`_image`、`_close`，提供版本、频率和原始状态格式。确保上下文退出时释放仿真及渲染资源。
+- 用 `--list-envs` 检查注册，使用 `--backend <name>` 测试单臂、双臂、实时窗口和无窗口采集。核对坐标、单位、夹持判定、奖励与终止标志。
+- 运行第 4 节的回归测试，核对 HDF5、CSV、RGB、历史回放和同引擎重放。正式验收时按每个后端、型号和任务独立统计成功率。
+
+### 新增机器人与数据格式
+
 | 增加的内容 | 修改位置和验收重点 |
 | --- | --- |
-| 第三个仿真引擎 | 在 `simulation_backend/<name>/adapter.py` 继承 `BaseSimulationBackend`，实现 `_reset`、`_advance`、`_read`、`_image`、`_close`，提供真实频率、版本、原始状态。在 `backend_factory.py` 注册，核对控制语义、接触、坐标、RGB 和重放 |
 | 新机器人 | 在 `robotics_model/<id>/` 增加配置、带许可说明的资产和单臂/双臂策略，在 `common/registry.py` 注册。提供 MJCF 构建函数，为 ManiSkill 配套 Agent 和场景加载。现有数据契约支持串联转动关节与平行双指，其他夹爪或移动平台需扩展状态和控制契约 |
 | 新数据格式 | 在 `data_collection/` 增加独立导出器，以已校验的 HDF5 为源。使用元数据取维度，保留初始帧、原始顺序和单位。改变主格式时递增 schema，加入旧版读取、回放和时间对齐测试 |

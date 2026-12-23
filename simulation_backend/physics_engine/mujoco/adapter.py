@@ -3,10 +3,11 @@
 import mujoco as mj
 import numpy as np
 
-from ..backend_interface import BaseSimulationBackend
-from ..types import Config, ObjectState, RobotState
+from simulation_backend.backend_interface import BaseSimulationBackend
+from simulation_backend.sampling import sample_scene
+from simulation_backend.types import Config, ObjectState, RobotState
+
 from .scenes.tabletop import build_scene
-from ..sampling import sample_scene
 
 INTEGRATION = mj.mjtState.mjSTATE_INTEGRATION
 

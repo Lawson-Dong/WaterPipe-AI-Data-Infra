@@ -168,9 +168,9 @@ ManiSkill3/
 | --- | --- | --- |
 | `common/` | [environment.py](../robotics_model/common/environment.py) | Build the ManiSkill environment and select the controller for the task. |
 | `common/` | [policy.py](../robotics_model/common/policy.py) | Control joints and plan grasps, transfers, placements, and retreats for both arm configurations. |
-| `single_arm/` | [pick_place.py](../simulation_backend/maniskill/scenes/pick_place.py) | Set the tabletop goal and check that the arm lifted, placed, and released the cube. |
+| `single_arm/` | [pick_place.py](../simulation_backend/simulation_framework/maniskill/scenes/pick_place.py) | Set the tabletop goal and check that the arm lifted, placed, and released the cube. |
 | `dual_arm/` | [two_robot.py](../robotics_model/common/two_robot.py) | Coordinate the arms, set the handoff height and timing, and track each grasp. |
-| `dual_arm/` | [air_handoff.py](../simulation_backend/maniskill/scenes/air_handoff.py) | Define the air handoff task and check the shared grasp, takeover, and release on the table. |
+| `dual_arm/` | [air_handoff.py](../simulation_backend/simulation_framework/maniskill/scenes/air_handoff.py) | Define the air handoff task and check the shared grasp, takeover, and release on the table. |
 
 ManiSkill provides the original `PickCube-v1` task. Test both arm configurations after changing shared control logic.
 
@@ -179,7 +179,7 @@ ManiSkill provides the original `PickCube-v1` task. Test both arm configurations
 | File under `data_collection/` | Purpose |
 | --- | --- |
 | [runner.py](../data_collection/runner.py) | Parse command-line options, run the simulation, and record states, actions, and rewards at each step. |
-| [preview.py](../simulation_backend/maniskill/preview.py) | Render the live preview and RGB frames for recording. |
+| [preview.py](../simulation_backend/simulation_framework/maniskill/preview.py) | Render the live preview and RGB frames for recording. |
 | [trajectory.py](../data_collection/trajectory.py) | Write, reopen, and validate HDF5 trajectories. |
 | [validation.py](../data_collection/validation.py) | Check the handoff sequence and final placement in a saved episode. |
 | [hdf5_to_csv.py](../data_collection/hdf5_to_csv.py) | Export a CSV after each episode or convert existing recordings separately. |

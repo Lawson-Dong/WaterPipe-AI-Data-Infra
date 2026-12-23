@@ -2,15 +2,16 @@
 
 import os
 from dataclasses import replace
-from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
 
-from ..backend_interface import BaseSimulationBackend
-from ..types import CONTROL, ENV_IDS, HALF_SIZE, Config, ObjectState, RobotState, SimulationState, Transition
+from simulation_backend.backend_interface import BaseSimulationBackend
+from simulation_backend.paths import CACHE
+from simulation_backend.types import (
+    CONTROL, ENV_IDS, HALF_SIZE, Config, ObjectState, RobotState, SimulationState, Transition,
+)
 
-CACHE = Path(__file__).resolve().parents[2] / ".cache"
 os.environ.setdefault("MPLCONFIGDIR", str(CACHE / "matplotlib"))
 os.environ.setdefault("MS_ASSET_DIR", str(CACHE / "assets"))
 

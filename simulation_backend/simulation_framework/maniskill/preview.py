@@ -8,7 +8,7 @@ import numpy as np
 import trimesh
 
 from configs.camera import overview
-from ..types import GOAL_MARKER_RADIUS
+from simulation_backend.types import GOAL_MARKER_RADIUS
 
 VERTEX = """
 #version 330
