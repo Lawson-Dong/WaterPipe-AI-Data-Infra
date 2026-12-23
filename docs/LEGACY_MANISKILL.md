@@ -1,4 +1,4 @@
-> Historical record of the pre-adapter ManiSkill workspace. Paths, rewards and CLI examples below describe v1. See the [current README](../README.md) for v2 and the [asset inventory](ASSET_LICENSES.md) for usage restrictions.
+> Historical record of the pre-adapter ManiSkill workspace. Paths, rewards and CLI examples below describe v1. See the [current README](../README.md) for current commands and the [asset inventory](ASSET_LICENSES.md) for usage restrictions.
 
 # ManiSkill 3 | Franka Panda Pick-and-Place and Trajectory Collection
 
@@ -49,7 +49,7 @@ For the original [tabletop relay](two_robot_preview.png), add `--handoff table`.
 
 ## How the project generates data
 
-[policy.py](../control_algorithm/common/policy.py) controls each arm through joint commands. [two_robot.py](../control_algorithm/dual_arm/two_robot.py) coordinates the pair. ManiSkill and SAPIEN PhysX simulate physical contact on the CPU. OpenGL draws the preview from the current poses. The grippers move the cube through contact. The air handoff task adjusts the height of the green target marker once, during initialization.
+[policy.py](../robotics_model/common/policy.py) controls each arm through joint commands. [two_robot.py](../robotics_model/common/two_robot.py) coordinates the pair. ManiSkill and SAPIEN PhysX simulate physical contact on the CPU. OpenGL draws the preview from the current poses. The grippers move the cube through contact. The air handoff task adjusts the height of the green target marker once, during initialization.
 
 | Stage | Training a policy before generating data | Current project |
 | --- | --- | --- |
@@ -166,10 +166,10 @@ ManiSkill3/
 
 | Folder under `control_algorithm/` | Script | Purpose |
 | --- | --- | --- |
-| `common/` | [environment.py](../control_algorithm/common/environment.py) | Build the ManiSkill environment and select the controller for the task. |
-| `common/` | [policy.py](../control_algorithm/common/policy.py) | Control joints and plan grasps, transfers, placements, and retreats for both arm configurations. |
+| `common/` | [environment.py](../robotics_model/common/environment.py) | Build the ManiSkill environment and select the controller for the task. |
+| `common/` | [policy.py](../robotics_model/common/policy.py) | Control joints and plan grasps, transfers, placements, and retreats for both arm configurations. |
 | `single_arm/` | [pick_place.py](../simulation_backend/maniskill/scenes/pick_place.py) | Set the tabletop goal and check that the arm lifted, placed, and released the cube. |
-| `dual_arm/` | [two_robot.py](../control_algorithm/dual_arm/two_robot.py) | Coordinate the arms, set the handoff height and timing, and track each grasp. |
+| `dual_arm/` | [two_robot.py](../robotics_model/common/two_robot.py) | Coordinate the arms, set the handoff height and timing, and track each grasp. |
 | `dual_arm/` | [air_handoff.py](../simulation_backend/maniskill/scenes/air_handoff.py) | Define the air handoff task and check the shared grasp, takeover, and release on the table. |
 
 ManiSkill provides the original `PickCube-v1` task. Test both arm configurations after changing shared control logic.
@@ -261,7 +261,7 @@ with h5py.File(path, "r") as episode:
 ## Recommendations for collecting more data
 
 1. Vary `--seed` to sample different cube positions, orientations, and goals. Initial joint noise is zero. The controller reads ground-truth simulation state, so these trajectories provide a baseline for comparison. Evaluating a vision-only policy requires a separate test.
-2. Group episodes by `env_id` before training. Single-arm and dual-arm observations and actions have different lengths. To add a task, register its name, filename prefix, and policy in `ENVIRONMENTS` in [environment.py](../control_algorithm/common/environment.py). Check its objects, action format, preview, and recorded fields.
+2. Group episodes by `env_id` before training. Single-arm and dual-arm observations and actions have different lengths. To add a task, register its name, filename prefix, and policy in `ENVIRONMENTS` in [environment.py](../robotics_model/common/environment.py). Check its objects, action format, preview, and recorded fields.
 3. Replay selects the environment from `env_id` and rebuilds the scene for every episode to isolate contact states between runs. Use `data_collection/replay.py` to compare states, rewards, and flags. RGB checks cover data integrity only. Different physics engine versions may produce numerical differences.
 4. The recorder writes batches of 32 steps to an `.h5.partial` file in the output directory. At the end it writes the remaining samples and final state, validates the file, and renames it. An interrupted run can leave a partial file. Use a fresh output path when collecting again.
 5. Before adding native depth, segmentation, or multiple views, test the SAPIEN sensors independently and record camera intrinsics and extrinsics.

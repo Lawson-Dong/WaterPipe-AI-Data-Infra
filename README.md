@@ -1,247 +1,246 @@
-# WaterPipe AI 具身智能仿真与数据采集
+# WaterPipe AI · 机器人仿真与轨迹采集
 
-在同一个 Windows 项目里用 **ManiSkill 3** 或 **MuJoCo** 驱动 Franka Panda，生成单臂抓放、双臂接力和空中交接轨迹。每次运行默认保存 HDF5 和 CSV，按需录制 RGB 或打开实时窗口。
+在 Windows 上用一条命令选择 **仿真后端、机器人型号、任务**。支持 ManiSkill 3 和 MuJoCo，支持 Franka Panda 和经典六轴 UR5，覆盖 5 种任务，共 20 种组合。控制器使用仿真状态、几何雅可比和接触反馈生成动作。当前没有训练 RL 或 IL 模型。
 
-**当前数据由人工编写的控制策略生成。** 策略读取仿真中的方块、关节和末端状态，通过逆运动学计算动作。项目还没有训练 RL 或 IL 模型，也没有进行真机验证。
+## 1. 在 Windows CMD 启动
 
-## 1. 先运行一条轨迹
-
-打开 Windows CMD，进入项目目录。现有的虚拟环境已经配置好。以下命令使用本项目的解释器，无需激活全局环境。
+本机已配置独立的 Python 3.11 虚拟环境。默认使用 ManiSkill、Franka Panda 和单臂放置任务。建议先选 500 步，便于观察动作。
 
 ```bat
 cd /d D:\ManiSkill3
+.\.venv\Scripts\python.exe main.py --list-robots
 .\.venv\Scripts\python.exe main.py --list-envs
-.\.venv\Scripts\python.exe main.py --backend maniskill --viewer --rgb
-.\.venv\Scripts\python.exe main.py --backend mujoco --viewer --rgb
+.\.venv\Scripts\python.exe main.py --backend maniskill --robot franka_panda --task pick_place --viewer --rgb
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot franka_panda --task air_handoff --steps 500 --viewer --rgb
+.\.venv\Scripts\python.exe main.py --backend maniskill --robot ur5 --task air_handoff --steps 500 --viewer --rgb
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task dual_arm --steps 500 --viewer --rgb
 ```
 
-省略 `--backend` 使用 ManiSkill，省略 `--task` 使用单臂抓取放置。窗口中的文字提示只用于观看。按 Esc 关闭预览，仿真和采集继续。默认窗口上限是 10 FPS，`--fps 20` 可调整显示速度。每个仿真秒始终执行 20 步控制。
-
-| 想做什么 | `--task` | 成功时方块在哪里 |
+| 任务 | 动作流程 | 最后一帧的要求 |
 | --- | --- | --- |
-| 单臂抓起方块并保持 | `pick` | 夹爪内，靠近随机目标 |
-| 单臂抓起、搬运、放下并撤离 | `pick_place` | 桌面目标处，夹爪已打开 |
-| 双臂桌面接力 | `dual_arm` | A 放在中间，B 再拿起，放至目标并撤离 |
-| 双臂空中交接 | `air_handoff` | A 举起，A 和 B 同时夹持，B 单独搬运并放下 |
-| 旧版桌面接力 | `table` | B 最后仍夹着方块，目标可以在空中 |
+| `pick` | 单臂抓住方块，移动到目标 | 继续夹持，机械臂停稳，距离不超过 25 mm |
+| `pick_place` | 单臂抓取、抬升、搬运、放下、撤离 | 完成放置，误差不超过 1 mm |
+| `dual_arm` | A 在桌面中间放下，B 再次抓起并放至目标 | 完成桌面接力和放置，误差不超过 1 mm |
+| `air_handoff` | A 举起，双方同时夹持，B 独立接管并放下 | 完成空中交接和放置，误差不超过 1 mm |
+| `table` | 兼容旧桌面接力，B 最后仍夹着方块 | 目标可以在空中，保持抓取，距离不超过 25 mm |
 
-### 常用 CMD 命令
+### 指定目标、种子和批量
 
 ```bat
-.\.venv\Scripts\python.exe main.py --backend mujoco --task pick --steps 200 --seed 0
-.\.venv\Scripts\python.exe main.py --backend mujoco --task pick_place --steps 500
-.\.venv\Scripts\python.exe main.py --backend mujoco --task dual_arm --steps 500
-.\.venv\Scripts\python.exe main.py --backend mujoco --task air_handoff --steps 500 --viewer --rgb --seed 42
-.\.venv\Scripts\python.exe main.py --backend maniskill --task dual_arm --steps 500 --rgb --seed 42
-.\.venv\Scripts\python.exe main.py --backend maniskill --task air_handoff --steps 500 --goal-xy 0.02 0.15 --viewer --rgb --seed 42
-.\.venv\Scripts\python.exe main.py --backend mujoco --task pick_place --goal-xy 0.04 -0.08 --stop-on-success
-.\.venv\Scripts\python.exe main.py --backend mujoco --task pick_place --episodes 100 --rgb
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick --seed 42 --steps 500
+.\.venv\Scripts\python.exe main.py --backend maniskill --robot ur5 --task pick_place --goal-xy 0.04 -0.08 --steps 500 --seed 7 --rgb
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task air_handoff --goal-xy 0.02 0.15 --steps 500 --seed 42 --viewer --fps 20
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick_place --steps 500 --episodes 100 --seed 10000 --rgb
+.\.venv\Scripts\python.exe main.py --backend maniskill --robot franka_panda --task dual_arm --steps 500 --stop-on-success --log-every 100
 ```
 
-- 用 `--goal-xy X Y` 指定桌面目标。单位为米，Z 自动设为 0.02 米，即边长 4 厘米的方块放稳后的中心高度。只调整无碰撞的目标标记。超出工作范围时可能失败，程序不会强行移动方块。也可以省略该选项，使用种子生成的目标。
-- 单臂初始 XY 在桌面中心附近，双臂从 A 一侧开始。双臂随机目标 X 约为 −5 到 5 厘米，Y 约为 10 到 20 厘米。空中交接默认随机种子，其余任务默认 0。批量时第 i 条使用起始种子加 i，从 0 开始。同一数字种子在不同引擎中的初始位置可能不同。
-- `--steps` 默认为 200，500 步对应 25 秒仿真时间。步数太短会记录真实的未完成轨迹。`--stop-on-success` 让轨迹在首次成功时结束。`--log-every 100` 只改变终端输出间隔。
-- 批量采集按顺序执行。去掉 `--viewer` 可无窗口运行。再去掉 `--rgb` 就只采集数值。RGB 离屏渲染仍需可用的 OpenGL 上下文。
-- 旧命令 `--env`、`-e`、`--env-id`、`--task pick-place` 和 `--handoff` 继续可用。`--env` 与 `--task` 二选一。
+- `--goal-xy X Y` 用米指定桌面放置目标，适用于三种放下后撤离的任务。方块边长 4 cm，最终中心 Z 为 0.02 m。不可达的目标可能导致失败。
+- 默认单臂初始 XY 位于中心附近各 ±0.1 m。双臂的起点和目标 X 各在 ±0.05 m 内，起点 Y 为 −0.2 至 −0.1 m，目标 Y 为 0.1 至 0.2 m。方块有随机绕 Z 旋转。保留原项目的采样范围和单臂目标避近规则。随机数实现可能不同，同一数字种子不保证不同后端初态相同。
+- 空中交接省略种子时随机取值，其余任务默认 0。多条轨迹的种子依次加 1。默认步数 200。500 步对应 25 秒仿真时间。短轨迹可能来不及完成。默认一直执行至时间上限，`--stop-on-success` 才会在成功时提前结束。
+- `--viewer` 打开实时预览，按 Esc 关闭窗口后采集继续。`--fps` 仅限制显示帧率，默认 10。`--rgb` 保存无文字的彩色帧。无窗口采集可去掉 `--viewer`，纯数值采集再去掉 `--rgb`。离屏 RGB 需要 OpenGL。
+- 旧命令仍可用。`--env`、`--env-id`、`-e` 是任务别名，与 `--task` 二选一。`--handoff table` 选择最后仍保持夹持的旧任务。
 
 ```bat
 .\.venv\Scripts\python.exe main.py --viewer --rgb --steps 500
+.\.venv\Scripts\python.exe main.py --task pick-place --seed 0
 .\.venv\Scripts\python.exe main.py -e PickCube-v1
 .\.venv\Scripts\python.exe main.py --env-id PandaPickPlace-v1
-.\.venv\Scripts\python.exe main.py --env TwoRobotPickCube-v1 --steps 500 --handoff air
-.\.venv\Scripts\python.exe main.py --env TwoRobotPickCube-v1 --steps 300 --handoff table
+.\.venv\Scripts\python.exe main.py --env TwoRobotPickCube-v1 --handoff air --steps 500
+.\.venv\Scripts\python.exe main.py --env TwoRobotPickCube-v1 --handoff table --steps 500
 ```
 
-## 2. 去哪里找数据
+## 2. 文件、回放和质量检查
 
-| 路径 | 内容 |
+| 路径 | 用途 |
 | --- | --- |
-| `collected_data\data\` | 每条轨迹一个 HDF5 文件，包含状态、动作、原始引擎状态和可选图像 |
-| `collected_data\data_csv\` | 同名 CSV，可直接用 Excel 打开。没有图像和引擎原始状态 |
-| `.cache\final_examples\` | 本机验收样本，含两个引擎各一条 500 步桌面接力和空中交接。缓存不会随源码分发 |
+| `collected_data\data\` | 正式采集的 HDF5，通常包含一条完整轨迹 |
+| `collected_data\data_csv\` | 同名 CSV，适合用 Excel 或 pandas 打开 |
+| `.cache\acceptance\<批次>\` | 验收的逐条 HDF5、CSV、逐种子记录、分组统计与汇总报告 |
+| `.cache\ur5_visual\` | 本机双臂窗口及 RGB 验证样本 |
+| `.cache\models\` | 根据 UR5 参数生成的 URDF。MuJoCo 的 MJCF 在内存中生成 |
 
-文件名包含引擎、任务前缀、种子和时间戳。用 `--output-dir` 换一套输出目录。单条轨迹还可用 `--output` 指定完整 HDF5 路径，CSV 仍写入输出根目录下的 `data_csv`。同名文件和未完成的 `.partial` 会阻止覆盖。HDF5 分批写入，校验通过后才改成正式文件名。
+文件名包含后端、机器人、任务前缀、种子和时间戳。`--output-dir` 设置整套输出根目录。单条轨迹可用 `--output` 指定 HDF5 文件名，CSV 仍写入输出根目录的 `data_csv`。写入先使用 `.partial`，验证后改成正式文件名。已有文件及未完成的同名文件均受保护。失败任务照常保存，查看最后一帧的 `success` 判断是否成功。
 
 ```bat
-.\.venv\Scripts\python.exe main.py --backend mujoco --task pick_place --output-dir .cache\trial --rgb --seed 7
-.\.venv\Scripts\python.exe main.py --backend maniskill --output collected_data\data\trial_01.h5 --seed 7
-.\.venv\Scripts\python.exe -m data_collection.replay collected_data\data\trial_01.h5
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick_place --seed 7 --steps 500 --output-dir .cache\trial --output .cache\trial\data\example.h5
+.\.venv\Scripts\python.exe -m data_collection.quality .cache\trial\data\example.h5
+.\.venv\Scripts\python.exe -m data_collection.replay .cache\trial\data\example.h5
+.\.venv\Scripts\python.exe -m data_collection.quality collected_data\data
 .\.venv\Scripts\python.exe -m data_collection.replay
 .\.venv\Scripts\python.exe -m data_collection.hdf5_to_csv
 .\.venv\Scripts\python.exe -m jupyterlab data_collection\inspect_episode.ipynb
 ```
 
-不带文件参数时，回放器逐条检查默认目录的 HDF5，转换器仅补齐缺少的 CSV。回放根据存档中的后端、种子、目标和动作重新模拟，逐帧比较观测、位姿、速度、抓取、奖励和终止标记。新文件还核对原始引擎状态、阶段、桌面接触与时间。回放是数值一致性检查，未比较渲染像素，也不支持异构引擎逐帧复现。
+无参数的回放器读取正式目录里的全部 HDF5，转换器只补齐缺失的 CSV。质量检查无需加载仿真引擎。回放使用记录的引擎、型号、任务、目标、种子和动作重建物理过程，对比每步观测、关节状态、位姿、抓取、奖励、终止标志和可用的原始状态。回放是数值核验，不比较 RGB 像素。同引擎重放建议保持原 SDK 和模型版本。
 
-### 两个后端通用的读取方式
+### 数据对齐与维度
+
+执行 T 步有 **T 个动作、T+1 个状态**。第 0 帧是重置后的状态。`actions[t]` 将 `obs[t]` 推进到 `obs[t+1]`，对应 `rewards[t]` 和 `success[t+1]`。CSV 初始状态行保留，动作、奖励和终止列留空。之后每一行填写抵达该状态的上一条动作。CSV 没有 RGB 和引擎原始状态。Excel 显示井号时可先加宽列。
+
+| 型号与臂数 | 每帧 qpos 或 qvel 宽度 | 动作宽度 | 观测宽度 | CSV 列数 |
+| --- | ---: | ---: | ---: | ---: |
+| Panda 单臂 | 9 | 8 | 42 | 92 |
+| Panda 双臂 | 18 | 16 | 66 | 151 |
+| UR5 单臂 | 8 | 7 | 40 | 87 |
+| UR5 双臂 | 16 | 14 | 62 | 141 |
+
+| 字段 | 对齐 | 含义 |
+| --- | --- | --- |
+| `obs` | 状态 | 数值观测。单臂含关节位置和速度、抓取标记、TCP、目标、方块、两个相对位移。双臂按 A、B 先放各臂 qpos 和 qvel，再放两个 TCP、方块、两条 TCP 到方块位移、方块到目标位移 |
+| `qpos`、`qvel` | 状态 | 每臂所有转动关节，然后两个手指滑轨。关节角和角速度为 rad、rad/s，手指为 m、m/s |
+| `tcp_pose`、`cube_pose`、`goal_pos` | 状态 | 每个 TCP 和方块为 7 分量位姿，目标为 3 分量中心位置 |
+| `is_grasped`、`arm_grasped`、`success` | 状态 | 至少一臂抓住、双臂各自的夹持状态、当前任务成功 |
+| `timestamps`、`stage`、`on_table`、`cube_stationary` | 状态 | 仿真秒、任务阶段、桌面支撑、方块静止标志 |
+| `raw_state` | 状态 | ManiSkill 原生场景状态布局，或 MuJoCo 的 `mjSTATE_INTEGRATION`，宽度和精度由引擎决定 |
+| `rgb` | 状态 | 可选 uint8，形状为 (T+1, 256, 256, 3)，RGB 顺序，原点在左上角 |
+| `actions`、`rewards`、`terminated`、`truncated` | 动作 | 归一化动作、结果状态的成功奖励、按成功提前结束、达到时间上限 |
+
+**v3** 在 HDF5 属性中记录 `robot_id`、`robot_model`、`backend`、`backend_version`、`task_name`、`joint_names`、`arm_dof`、`num_arms`、`action_dim`、`observation_dim`、`gripper_type`、`control_mode`、`control_frequency`、`simulation_frequency`、`camera_config`、`placement_tolerance`、`final_position_error`、`seed` 和 `schema_version` 等。为兼容旧命令，`env_id` 仍是历史任务别名。区分机器人和任务应使用 `robot_id` 和 `task_name`。关节名为单臂顺序的 JSON 列表，双臂按 A、B 重复。动作和观测维度为全部机械臂的总宽度。误差及阈值按米保存。1 mm 只约束最终放下物体的三种任务。
+
+历史 v1 缺少版本标记时，默认按 ManiSkill Panda 原生奖励、终止和成功逻辑处理。v2 保留原先的 Panda 接触、阶段与 25 mm 目标判定。读取、验证和回放都不改写旧文件。
 
 ```python
 from pathlib import Path
 import h5py
-from data_collection.trajectory import verify
+from data_collection.quality import assess
 
 path = max(Path("collected_data/data").glob("*.h5"), key=lambda p: p.stat().st_mtime)
-print(verify(path))
+print(assess(path))
 with h5py.File(path, "r") as h:
-    print(h.attrs.get("backend", "maniskill"), h.attrs.get("schema_version", 1))
-    before = h["obs"][:-1]
-    actions = h["actions"][:]
-    after = h["obs"][1:]
-    rewards = h["rewards"][:]
+    before, after = h["obs"][:-1], h["obs"][1:]
+    actions, rewards = h["actions"][:], h["rewards"][:]
     assert len(before) == len(actions) == len(after) == len(rewards)
     print(h["tcp_pose"][-1], h["cube_pose"][-1], bool(h["success"][-1]))
 ```
 
-执行 T 步有 **T+1 个状态、T 个动作**。第 0 帧是重置后的状态。`actions[t]` 把 `obs[t]` 推进到 `obs[t+1]`，对应 `rewards[t]` 和 `success[t+1]`。CSV 第 0 行动作、奖励和终止列留空。第 t 行记录抵达该状态的动作，即 HDF5 第 t−1 个动作。单臂 CSV 有 92 列，双臂有 151 列。Excel 显示井号时先加宽列。
-
-| 数据集 | 单臂 / 双臂形状，N = T+1 | 含义 |
-| --- | --- | --- |
-| `obs` | N×42 / N×66 | 与原项目顺序兼容的数值观测 |
-| `qpos`、`qvel` | N×9 / N×18 | 每臂关节 1–7 的角度、角速度，然后左右手指滑轨位置、速度 |
-| `tcp_pose` | N×7 / N×14 | 每臂夹爪中心的世界坐标和朝向 |
-| `cube_pose`、`goal_pos` | N×7、N×3 | 方块位姿、目标中心 |
-| `is_grasped`、`success` | N | 至少一臂抓住方块、当前状态成功 |
-| `arm_grasped` | 双臂 N×2 | 分别记录 A、B 的抓取状态 |
-| `timestamps`、`stage`、`on_table` | N | v2 仿真秒、任务阶段、桌面支撑接触 |
-| `raw_state` | N×引擎原始宽度 | v2 ManiSkill 的 `BaseEnv.get_state()` 或 MuJoCo 的 `mjSTATE_INTEGRATION` |
-| `rgb` | 可选 N×256×256×3 | uint8，RGB 通道顺序，左上角为原点，不含预览文字 |
-| `actions` | T×8 / T×16 | 归一化控制指令 |
-| `rewards`、`terminated`、`truncated` | T | 执行该步后的得分、按成功提前结束、达到步数上限 |
-
-单臂观测依次拼接 qpos、qvel、抓取标记、TCP 位姿、目标、方块位姿、TCP 到方块的位移、方块到目标的位移。双臂观测先放 A 的 qpos 和 qvel，再放 B 的相同字段，随后是 A 和 B 的 TCP 位姿、方块位姿、两条 TCP 到方块的位移以及方块到目标的位移。独立数据集里双臂总按 A、B 排列。
-
-v2 元数据包括 `schema_version`、`backend`、`backend_version`、`robot_model`、`task_name`、`seed`、`simulation_frequency`、`control_frequency`、`control_mode`、`camera_config`、`raw_state_format`、`reward_mode` 和 `goal_override`。默认相机参数为 JSON，含分辨率、视点、朝向目标、垂直视场和渲染方式。保留 `env_id`、`control_hz` 等旧字段。缺少版本标记时按旧版 ManiSkill 处理，继续使用旧版原生奖励、终止及任务判断，无需改写旧文件。
-
-## 3. 架构和模块
+## 3. 架构与模块
 
 ```mermaid
 flowchart TB
-    CLI["main.py · 命令行"] --> Runner["L4 · data_collection.runner"]
-    Runner --> Factory["simulation_backend.select_backend"]
-    Runner --> Policy["L3 · control_algorithm"]
-    Factory --> MS["ManiSkill 适配器"]
-    Factory --> MJ["MuJoCo 适配器"]
-    Policy -->|"读取状态和雅可比，输出动作"| API["L2 · BaseSimulationBackend / types / tasks"]
-    Runner -->|"reset / step / render"| API
+    Main["main.py"] --> Runner["L4 · data_collection.runner"]
+    Runner --> Factory["L2 · backend_factory"]
+    Runner --> Registry["robotics_model.common.registry"]
+    Registry --> Panda["Panda 参数和策略"]
+    Registry --> UR["UR5 参数和策略"]
+    Panda --> Control["L3 · 共享逆运动学、抓放、双臂协调"]
+    UR --> Control
+    Control --> API["L2 · BaseSimulationBackend / types / tasks"]
+    Runner --> API
+    Factory --> MS["ManiSkill Adapter"]
+    Factory --> MJ["MuJoCo Adapter"]
     MS -.-> API
     MJ -.-> API
+    Assets["robotics_model / assets"] --> MS
+    Assets --> MJ
     MS --> PhysX["L1 · SAPIEN / PhysX / ModernGL"]
     MJ --> SDK["L1 · MuJoCo SDK / OpenGL"]
     PhysX --> HW["L0 · CPU / 核显 / 存储"]
     SDK --> HW
-    API -->|"状态、动作、RGB"| Store["L4 · Episode / HDF5"]
-    Store --> CSV["CSV / Notebook"]
-    Store --> Replay["校验与同引擎回放"]
+    API --> Record["L4 · 轨迹 / HDF5 / CSV"]
+    Record --> Quality["质量检查及统计"]
+    Record --> Replay["同引擎回放"]
     Replay --> Factory
 ```
 
 ```text
 ManiSkill3/
 ├── main.py
-├── configs/camera.py
 ├── simulation_backend/
-│   ├── backend_interface.py   select_adapter.py   types.py   tasks.py   window.py
-│   ├── maniskill/  adapter.py   preview.py   scenes/
-│   └── mujoco/     adapter.py   robots/panda.py   scenes/tabletop.py
-├── control_algorithm/
-│   ├── common/      environment.py   policy.py
-│   ├── single_arm/  pick_place.py
-│   └── dual_arm/    two_robot.py
+│   ├── backend_interface.py   backend_factory.py   types.py
+│   ├── tasks.py   sampling.py   window.py
+│   ├── maniskill/   adapter.py   cpu.py   preview.py   scenes/
+│   └── mujoco/      adapter.py   scenes/
+├── robotics_model/
+│   ├── common/   spec.py   registry.py   environment.py   policy.py   pick_place.py   two_robot.py
+│   ├── franka_panda/
+│   │   ├── assets/   robot_config.py
+│   │   └── control_algorithm/   single_arm/   dual_arm/
+│   └── ur5/
+│       ├── assets/   robot_config.py
+│       └── control_algorithm/   single_arm/   dual_arm/
 ├── data_collection/
-│   ├── runner.py   trajectory.py   validation.py
+│   ├── runner.py   trajectory.py   validation.py   quality.py
 │   └── replay.py   hdf5_to_csv.py   inspect_episode.ipynb
-├── collected_data/  data/   data_csv/
-├── tests/test_backends.py
-├── docs/  ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
+├── collected_data/   data/   data_csv/
+├── configs/   camera.py
+├── tests/   test_backends.py   test_kinematics.py   acceptance.py
+├── docs/   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
 ├── README.md
 └── requirements.txt
 ```
 
-- `select_adapter.py` 按名称延迟导入所选适配器。`backend_interface.py` 定义 ABC、控制时钟和轨迹边界，`types.py` 统一 NumPy 状态，`tasks.py` 负责阶段和成功判定。`configs/camera.py` 给两个 OpenGL 实现提供共同视角。
-- ManiSkill 适配器封装 Gymnasium、CPU 张量、双臂动作拆分、PhysX 关节坐标轴和原 OpenGL 替代预览。每条轨迹使用独立物理场景，避免上一次的接触信息进入重置帧。
-- MuJoCo 适配器用官方 SDK 在内存中构造 MJCF。Panda 采用七个转动关节和两根手指滑轨，保留关节尺寸、基座方向和 TCP 定义。连杆几何、惯量、驱动和摩擦属于近似模型。同臂自碰撞已过滤，保留两臂间以及与桌面、方块的碰撞。方块使用自由关节，仅在初始化时设定姿态。运动来自接触和摩擦，没有强制绑定。
-- `control_algorithm` 生成世界坐标轨迹，用阻尼最小二乘法解算关节增量。ManiSkill 从世界关节轴求雅可比，MuJoCo 使用 `mj_jacSite`。单臂和双臂控制逻辑跨引擎复用。
-- `data_collection` 负责执行计划、分批写入、校验、导出和回放。L5 数据质量评估、L6 清洗、L7 下游训练验证和 L8 商业交付尚未实现。
+- **仿真后端**。工厂延迟加载适配器。接口负责状态、控制时钟和边界。ManiSkill 的 v3 CPU 路径读取已加载的 Agent 关节与原生接触冲量，向 PhysX 位置驱动写入目标并推进 ManiSkill 场景。旧版保留原有 Gym 步进。MuJoCo 使用官方 SDK、位置执行器和接触力。两个后端都只在重置时初始化自由方块。
+- **型号及算法**。型号配置定义关节顺序、限位、初始姿态、基座、TCP、夹爪和动作尺度。共享策略根据方块朝向选取夹持面，通过阻尼最小二乘法跟踪目标。模型策略分别设置阻尼、避让位置、下放和松爪过程。控制算法不导入仿真 SDK。
+- **UR5**。采用 [Universal Robots 经典 UR5 的标准 DH 参数](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/)，肩高 89.159 mm，两段臂长 425 和 392.25 mm，腕部偏移 109.15、94.65、82.3 mm。URDF 与 MJCF 共用关节坐标和几何定义。自制平行夹爪最大开口 80 mm，法兰到 TCP 为 103.4 mm。UR5e 的几何参数未使用。
+- **数据采集**。每条轨迹分批写入、完整性核验、独立评估、CSV 导出。HDF5 保留底层状态。训练、清洗、去重和客户交付尚未实现。
 
-### 接口约定
+### 接口与成功条件
 
-| 项目 | 统一含义 |
-| --- | --- |
-| 坐标 | 右手世界系，Z 向上，桌面 Z=0。双臂 A 位于负 Y 一侧，B 位于正 Y 一侧 |
-| 单位 | 长度为米，转角为弧度，速度以秒为时间单位。位姿为 `[x,y,z,qw,qx,qy,qz]` |
-| 动作 | 每臂 8 个数，范围 [−1,1]。前 7 个乘 0.1 rad 后加到实测关节角作为位置目标。第 8 个是夹爪绝对开合命令，−1 闭合、+1 张开。单指驱动目标为 `0.015 + 0.025 × u` 米，物理行程约为 0 至 0.04 米 |
-| 频率 | 控制 20 Hz，ManiSkill 物理 100 Hz，MuJoCo 物理 500 Hz。每次控制两者分别推进 5 和 25 个物理步 |
-| 接触 | ManiSkill 使用原生夹持检测。MuJoCo 要求同一机械臂两侧指垫均对方块产生大于 0.01 N 的法向力 |
-| 成功 | 目标距离不超过 0.025 米。抓取任务要求末端持物并停稳。放置任务还要求抬起过、落桌、松手、撤离并静止 |
-| 空中交接 | A 单独持物、双方连续至少两帧共同持物、B 单独持物时方块中心须高于桌面 0.10 米。B 持物触桌后才松开 |
-| 奖励与结束 | v2 每步奖励等于下一状态的成功标记，成功为 1，否则为 0。默认继续运行到上限。`--stop-on-success` 才会在成功时标记 terminated。达到上限标记 truncated，两者可能同时为真 |
+右手世界坐标系，桌面 Z=0，Z 向上，A 位于负 Y 一侧，B 位于正 Y 一侧。位姿为 `[x,y,z,qw,qx,qy,qz]`。控制频率为 20 Hz，ManiSkill 物理频率 100 Hz，MuJoCo 500 Hz。两者分别推进 5 或 25 个物理步。
+
+每臂的动作先给所有转动关节的归一化增量，再给一个绝对开合命令。当前两个型号每关节最多增减 0.1 rad。夹爪 −1 闭合、+1 张开。单指驱动目标为 `0.015 + 0.025 × u` 米。实际滑轨位置约为 0 至 0.04 米。ManiSkill 检查两侧手指分别达到 0.5 N 和开合方向约束，MuJoCo 检查两侧指垫的有效法向载荷。
+
+1. 绿色目标球的显示半径由 `GOAL_MARKER_RADIUS` 控制。搬运、接触和交接阶段使用原来的 `STAGE_TOLERANCE_M = 0.025` 等阶段条件。两者与最终精度相互独立。
+2. 单臂放置需夹持抬升至少 6 cm。桌面接力要求 A 持物抬升、在中间区域落桌松开，B 再取。空中交接需要 A 独立举起、两臂连续至少两个控制帧共同夹持、B 独立接管。这三段方块中心都须高于桌面 10 cm。中途丢失接触会按阶段规则重置。B 持物落桌后才松手。
+3. 三种最终放置任务还要求方块受到桌面支撑、已释放、夹爪打开、末端撤离，方块和机械臂停稳。最终按未舍入的 `np.linalg.norm(cube_xyz - goal_xyz)` 与 `FINAL_PLACEMENT_TOLERANCE_M = 0.001` 比较。例如 B 夹持触桌时偏 5 mm 可以进入松爪阶段，结束时仍偏 5 mm 就失败。平均值不能抵消失败样本。
+4. v2/v3 每步奖励是下一状态的成功标记，成功为 1，否则 0。达到上限和首次成功恰好同一步时，两个终止标记可以同时为真。
 
 ### 在 Python 里调用
 
 ```python
 from simulation_backend import Config, create_backend
-from control_algorithm.common.environment import POLICIES
+from robotics_model.common.registry import policy_for
 
-config = Config(task="air_handoff", steps=500, rgb=True)
-with create_backend("mujoco", config) as backend:
-    state = backend.reset(seed=42)
-    policy = POLICIES[config.task][1](backend, config.steps)
+config = Config(robot_id="ur5", task="air_handoff", steps=500, rgb=True)
+with create_backend("mujoco", config) as env:
+    state = env.reset(seed=42)
+    policy = policy_for(config.robot_id, config.task)(env, config.steps)
     for t in range(config.steps):
-        result = backend.step(policy(t))
+        result = env.step(policy(t))
         if result.terminated or result.truncated:
             break
-    print(backend.get_observation().shape, backend.get_state().success)
-    print(backend.get_robot_state(0).tcp_pose, backend.get_object_state().pose)
-    print(backend.get_camera_data().shape)
+    print(env.get_observation().shape, env.get_state().success)
+    print(env.get_robot_state(0).tcp_pose, env.get_object_state().pose)
+    print(env.get_camera_data().shape)
 ```
 
-`get_robot_state(0)` 读取 A，双臂时 `get_robot_state(1)` 读取 B。`render()` 用于实时显示，`get_camera_data()` 读取干净的 RGB。上下文管理器调用 `close()` 释放仿真、窗口和显存资源。
+`get_robot_state(0)` 读取 A，双臂时 `get_robot_state(1)` 读取 B。`render()` 负责实时预览，`get_camera_data()` 返回干净 RGB。上下文管理器调用 `close()` 释放物理场景和图形资源。
 
-## 4. 环境、测试和已知限制
+## 4. 开发环境与验收
 
-本机使用 Windows 11、Intel Core i5-13420H、Intel UHD 核显和 Python 3.11.15。项目环境中的 ManiSkill 3.0.1、SAPIEN 3.0.3、MuJoCo 3.3.7、PyTorch 2.9.1 CPU 和 NumPy 1.26.4 已通过依赖检查。无需 NVIDIA CUDA。VS Code 打开整个项目，解释器为 `.venv\Scripts\python.exe`，Jupyter 内核为 `Python 3.11 (ManiSkill3)`。
+[查看本机完整验收报告](docs/ACCEPTANCE.md)。复验 20/20 组通过，2000/2000 条成功。三种桌面放置任务的最大末帧误差为 0.317052 mm。
 
-在已有项目中运行检查和测试。
+本机为 Windows 11、Intel Core i5-13420H、Intel UHD 核显。现有虚拟环境包含 Python 3.11.15、ManiSkill 3.0.1、SAPIEN 3.0.3、MuJoCo 3.3.7、PyTorch 2.9.1 CPU 和 NumPy 1.26.4。无需 CUDA。本次没有更改虚拟环境或驱动。VS Code 解释器为 `.venv\Scripts\python.exe`，Jupyter 内核为 `Python 3.11 (ManiSkill3)`。
 
 ```bat
 cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+set OPENBLAS_NUM_THREADS=1
+set OMP_NUM_THREADS=1
+.\.venv\Scripts\python.exe -m tests.acceptance --workers 3
 ```
 
-仅在另一份全新副本中重建环境时，使用已安装的 Python 3.11 和以下 CMD 命令。不要把现有虚拟环境复制到其他机器。依赖锁定版本见 [requirements.txt](requirements.txt)。
+完整验收需要时间和数 GB 磁盘空间。内存不足时可用 `--workers 1`。每次生成新的时间戳目录，不覆盖旧批次。各组合分别使用种子 10000–10099，执行 500 步，默认随机初始状态和目标，无窗口、无 RGB、无提前终止。每个组合单独达到 99/100 才通过。报告包含每组平均、中位、P95、最大误差、超差次数和失败原因，汇总使用全部轨迹。
+
+- `.cache\acceptance\<批次>\report.md` 和 `report.json` 保存全量统计。每个组合的 `attempts.jsonl` 保存未舍入误差与逐条判定，`summary.json` 保存分组汇总。每条 HDF5 和 CSV 均按种子命名。
+- 9 组集成测试包括独立标准 DH 正解与雅可比对照、1 mm 边界、驱动方向、抓取失败、RGB、CSV、时间对齐、防覆盖、资源关闭、历史数据和 v3 回放。无本地历史文件时历史测试被标记为跳过。
+- 本机曾在原生 SAPIEN Vulkan 渲染中遇到 `vk::Device::allocateDescriptorSetsUnique: ErrorOutOfPoolMemory`。默认使用 ModernGL 预览真实姿态，保留 `--renderer sapien` 供兼容测试。可选 Pinocchio 缺失警告不影响自有逆运动学。
+- 机械臂几何、惯量、摩擦和驱动均为仿真近似，同臂自碰撞有过滤。没有验证真机、跨设备精确复现、长期内存泄漏或任意目标可达性。验收覆盖指定的一组确定性初始条件。
+- 商用前请核对 [资产来源与许可](docs/ASSET_LICENSES.md)。[ManiSkill 官方说明](https://github.com/mani-skill/ManiSkill#license)中资产适用 CC BY-NC 4.0。现有 Panda 网格和桌面缺少单独的商业授权确认。UR5 使用自主几何与程序化场景。软件许可不自动覆盖全部商业数据产品。[旧版工作记录](docs/LEGACY_MANISKILL.md)供查看历史测试。
+
+仅在全新副本中重建环境时，使用已安装的 Python 3.11 和 [依赖清单](requirements.txt)。
 
 ```bat
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m ipykernel install --sys-prefix --name maniskill3 --display-name "Python 3.11 (ManiSkill3)"
 ```
 
-### 本机验收记录
+## 5. 如何继续扩展
 
-2026-12-23 实测，7 组自动化测试通过。以下统计仅覆盖指定的任务、种子、版本和本机条件。
-
-| 检查 | 结果 |
+| 增加的内容 | 修改位置和验收重点 |
 | --- | --- |
-| ManiSkill 原有功能和 MuJoCo 初始化 | 两者均通过。单臂、双臂、旧环境参数和关节方向、手指命令已验证 |
-| 单臂抓取、放置、双臂接力和空中交接 | 两个后端都完成四项任务，旧版 B 持物的桌面接力也通过 |
-| 多种子 | MuJoCo 四项任务 × 12 个种子 × 200/500 步，共 96 次成功。ManiSkill 四项任务 × 种子 0、42 × 500 步，共 8 次成功 |
-| 实时与离屏 | 两个窗口各显示 201 帧。保存的 RGB 有变化，未把窗口文字写入图像 |
-| HDF5、CSV 和时间对齐 | 校验形状、时间戳、动作和奖励，跨后端同任务的公共字段、形状和类型一致。原始状态保留各自的维度和精度 |
-| 指定双臂目标 | 种子 42，目标 (0.02, 0.15, 0.02) 米，500 步。桌面接力误差 ManiSkill 0.48 mm、MuJoCo 0.17 mm。空中交接误差分别为 0.43 mm、0.26 mm，双方共同夹持分别为 17、18 帧 |
-| 批量和资源 | 两引擎均通过双种子 RGB、提前停止、关闭后拒绝继续步进及重复关闭测试。MuJoCo 另完成 100 条 200 步 RGB 单臂放置，逐条检查 HDF5 和 CSV，回放首尾两条 |
-| 回放与历史兼容 | 两后端五个任务的 v2 轨迹均已重模拟。原有 4 个 v1 文件只读逐帧回放通过，包含缺少 handoff 的旧接力 |
-| 失败分支 | 保持夹爪张开时未误报成功。重复输出文件名和损坏时间戳会被拒绝 |
-
-- 原生 SAPIEN Vulkan 渲染在本机曾报告 `vk::Device::allocateDescriptorSetsUnique: ErrorOutOfPoolMemory`。默认用 ModernGL 读取真实姿态绘制预览。保留 `--renderer sapien` 供兼容测试，本轮未重新验证原生路径。没有修改驱动。
-- SAPIEN 提示缺少可选 Pinocchio，本项目使用自有雅可比解算，不依赖该模块。未测试其他电脑、GPU 并行仿真、真机、长期内存泄漏、任意目标可达性或跨引擎数值完全一致。
-- **商用前先看 [资产清单](docs/ASSET_LICENSES.md)**。[ManiSkill 官方声明](https://github.com/mani-skill/ManiSkill#license)将资产列为 CC BY-NC 4.0。现有 URDF、网格和桌面没有核实到单独的商用授权。MuJoCo 场景使用程序生成几何体，运动学尺寸参考 [Menagerie Panda](https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda)。项目代码许可不会自动授予全部图像、模型或数据集的商用权。
-- [旧版英文说明](docs/LEGACY_MANISKILL.md)保留之前的实测背景和示例图。当前使用方式和 v2 格式以本文为准。
-
-## 5. 如何接入第三个引擎
-
-1. 新建 `simulation_backend/<name>/adapter.py`，继承 `BaseSimulationBackend`。在适配器内创建场景、转换坐标和关节指令、计算 TCP 雅可比、判断真实接触，返回 `RobotState`、`ObjectState` 和引擎原始状态。
-2. 实现 `_reset`、`_advance`、`_read`、`_image`、`_close`，提供引擎名、版本、原始状态格式及准确频率。采样时间、统一奖励和阶段由基类管理。
-3. 在 `simulation_backend/select_adapter.py` 的 `BACKENDS` 注册模块和类。命令行自动取得新名称。将 SDK 依赖、场景和许可说明加入对应文件。
-4. 用相同任务运行 `tests/test_backends.py`，增加新引擎的动作方向、接触、原始状态和渲染测试。相同 Panda 任务沿用控制器和采集器。新机器人或新任务才需要扩展数据契约、任务定义和对应策略。本轮未安装 Isaac Sim 或 Isaac Lab。
+| 第三个仿真引擎 | 在 `simulation_backend/<name>/adapter.py` 继承 `BaseSimulationBackend`，实现 `_reset`、`_advance`、`_read`、`_image`、`_close`，提供真实频率、版本、原始状态。在 `backend_factory.py` 注册，核对控制语义、接触、坐标、RGB 和重放 |
+| 新机器人 | 在 `robotics_model/<id>/` 增加配置、带许可说明的资产和单臂/双臂策略，在 `common/registry.py` 注册。提供 MJCF 构建函数，为 ManiSkill 配套 Agent 和场景加载。现有数据契约支持串联转动关节与平行双指，其他夹爪或移动平台需扩展状态和控制契约 |
+| 新数据格式 | 在 `data_collection/` 增加独立导出器，以已校验的 HDF5 为源。使用元数据取维度，保留初始帧、原始顺序和单位。改变主格式时递增 schema，加入旧版读取、回放和时间对齐测试 |

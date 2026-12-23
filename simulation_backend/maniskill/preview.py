@@ -1,4 +1,4 @@
-"""OpenGL preview of live ManiSkill poses using the packaged Panda URDF meshes."""
+"""OpenGL preview of live ManiSkill poses using the packaged robot URDFs."""
 
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -8,6 +8,7 @@ import numpy as np
 import trimesh
 
 from configs.camera import overview
+from ..types import GOAL_MARKER_RADIUS
 
 VERTEX = """
 #version 330
@@ -69,16 +70,27 @@ def camera_matrix(eye, target, projection):
     return projection @ view
 
 
-def panda_parts(agent):
+def urdf_parts(agent):
     links = {link.name: link for link in agent.robot.get_links()}
     urdf = Path(agent.urdf_path)
     for link in ET.parse(urdf).iter("link"):
         for visual in link.findall("visual"):
-            path = urdf.parent / visual.find("geometry/mesh").get("filename")
+            geometry = visual.find("geometry")
             local = np.eye(4)
             if (origin := visual.find("origin")) is not None:
                 local = trimesh.transformations.euler_matrix(*map(float, origin.get("rpy").split()))
                 local[:3, 3] = np.fromstring(origin.get("xyz"), sep=" ")
+            if geometry.find("mesh") is None:
+                if (box := geometry.find("box")) is not None:
+                    mesh = trimesh.creation.box(np.fromstring(box.get("size"), sep=" "))
+                else:
+                    cylinder = geometry.find("cylinder")
+                    mesh = trimesh.creation.cylinder(float(cylinder.get("radius")),
+                                                    float(cylinder.get("length")))
+                color = np.fromstring(visual.find("material/color").get("rgba"), sep=" ")[:3]
+                yield links[link.get("name")], mesh.apply_transform(local), color
+                continue
+            path = urdf.parent / geometry.find("mesh").get("filename")
             for mesh in trimesh.load_scene(path, process=False).dump():
                 mesh.apply_transform(local)
                 material = getattr(mesh.visual, "material", None)
@@ -122,12 +134,12 @@ class Preview:
         table.unmerge_vertices()
         self.add(None, table.apply_translation([-.12 if dual else -.2, 0, -.025]), (.54, .62, .68), 1)
         for arm in robots:
-            for part in panda_parts(arm):
+            for part in urdf_parts(arm):
                 self.add(*part)
         cube = trimesh.creation.box([2 * task.cube_half_size] * 3)
         cube.unmerge_vertices()
         self.add(task.cube, cube, (.96, .13, .08))
-        self.add(task.goal_site, trimesh.creation.icosphere(radius=task.goal_thresh), (.08, 1., .48), 2)
+        self.add(task.goal_site, trimesh.creation.icosphere(radius=GOAL_MARKER_RADIUS), (.08, 1., .48), 2)
 
     def add(self, obj, mesh, color, kind=0):
         data = np.column_stack((mesh.vertices, mesh.vertex_normals)).astype("f4")

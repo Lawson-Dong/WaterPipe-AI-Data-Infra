@@ -1,4 +1,4 @@
-"""Collect episodes from a single or dual Panda simulation."""
+"""Collect episodes from one or two robots."""
 
 import argparse
 import secrets
@@ -12,15 +12,17 @@ if __name__ == "__main__" and not __package__:
 
 import numpy as np
 
-from control_algorithm.common.environment import ENVIRONMENTS, POLICIES, TASK_ALIASES, resolve_task
-from control_algorithm.dual_arm import TWO_ROBOT_ID
-from control_algorithm.single_arm import PLACE_ID
+from robotics_model.common.environment import ENVIRONMENTS, PREFIXES, TASK_ALIASES, resolve_task
+from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
 from data_collection import COLLECTED_DIR
 from data_collection.hdf5_to_csv import convert, csv_path
 from data_collection.trajectory import Episode
 from simulation_backend import BaseSimulationBackend, Config, create_backend
-from simulation_backend.select_backend import BACKENDS
+from simulation_backend.backend_factory import BACKENDS
 from simulation_backend.types import ENV_IDS, Transition
+
+TWO_ROBOT_ID = ENV_IDS['air_handoff']
+PLACE_ID = ENV_IDS['pick_place']
 
 
 def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phase: str) -> None:
@@ -28,10 +30,11 @@ def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phas
     print(f"step={step}/{steps} phase={phase} reward={result.reward:.4f} "
           f"grasped={state.grasped} success={state.success} "
           f"terminated={result.terminated} truncated={result.truncated}")
+    width = len(action) // len(state.robots)
     for i, arm in enumerate(state.robots):
         if len(state.robots) > 1:
             print("  left" if i == 0 else "  right", f"grasped={arm.grasped}")
-        print("  action", action[8*i:8*i+8], "\n  qpos  ", arm.qpos, "\n  qvel  ", arm.qvel)
+        print("  action", action[width*i:width*(i+1)], "\n  qpos  ", arm.qpos, "\n  qvel  ", arm.qvel)
 
 
 def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Path,
@@ -41,10 +44,10 @@ def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Pa
             raise FileExistsError(f"Output or partial file already exists: {path}")
     config = backend.config
     state = backend.reset(seed)
-    policy = POLICIES[config.task][1](backend, config.steps)
+    policy = policy_for(config.robot_id, config.task)(backend, config.steps)
     print("Observation Space: float32", backend.get_observation().shape)
-    print(f"Action Space: [-1, 1] float32 ({config.arms*8},)")
-    print(f"{backend.name} | {config.task} | {ENV_IDS[config.task]} | seed={seed} | steps={config.steps}")
+    print(f"Action Space: [-1, 1] float32 ({config.arms*backend.spec.action_dim},)")
+    print(f"{backend.name} | {backend.spec.model} | {config.task} | seed={seed} | steps={config.steps}")
     print("Cube:", policy.start, "Goal:", policy.goal)
     episode = Episode(output)
     for step in range(config.steps + 1):
@@ -80,13 +83,13 @@ def run(args: argparse.Namespace) -> list[Path]:
     if seed is None:
         seed = secrets.randbelow(2**31) if task == "air_handoff" else 0
     config = Config(task, args.steps, args.stop_on_success, args.viewer, args.rgb, args.renderer,
-                    goal_xy=tuple(args.goal_xy) if args.goal_xy else None)
-    prefix = POLICIES[task][0]
+                    goal_xy=tuple(args.goal_xy) if args.goal_xy else None, robot_id=args.robot)
+    prefix = PREFIXES[task]
     paths = []
     successes = 0
     with create_backend(args.backend, config) as backend:
         for i in range(args.episodes):
-            filename = f"{args.backend}_{prefix}_{seed+i}_{datetime.now():%Y%m%d_%H%M%S_%f}.h5"
+            filename = f"{args.backend}_{args.robot}_{prefix}_{seed+i}_{datetime.now():%Y%m%d_%H%M%S_%f}.h5"
             output = args.output or args.output_dir / "data" / filename
             successes += collect(backend, seed+i, output, args.output_dir / "data_csv",
                                  args.log_every, args.fps)
@@ -97,6 +100,8 @@ def run(args: argparse.Namespace) -> list[Path]:
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--robot", choices=ROBOTS, default=DEFAULT_ROBOT)
+    parser.add_argument("--list-robots", action="store_true", help="List available robots")
     parser.add_argument("--backend", choices=BACKENDS, default="maniskill")
     parser.add_argument("--episodes", type=int, default=1, help="Increment the seed for each episode")
     parser.add_argument("--output-dir", type=Path, default=COLLECTED_DIR, help="Root for data/ and data_csv/")
@@ -119,6 +124,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--fps", type=int, default=10, help="Viewer frame rate limit")
     args = parser.parse_args(argv)
+    if args.list_robots:
+        for name, spec in ROBOTS.items():
+            print(f"{name}: {spec.model} ({spec.dof} DOF, {spec.action_dim} actions per arm)")
+        parser.exit()
     if args.list_envs:
         print("Backends:", ", ".join(BACKENDS))
         print("Tasks:", ", ".join(TASK_ALIASES))

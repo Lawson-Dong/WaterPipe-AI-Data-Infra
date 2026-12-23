@@ -11,7 +11,8 @@ if __name__ == "__main__" and not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from control_algorithm.common.environment import resolve_task
+from robotics_model.common.registry import DEFAULT_ROBOT
+from robotics_model.common.environment import resolve_task
 from simulation_backend import Config, create_backend
 from simulation_backend.types import CONTROL, ENV_IDS
 from data_collection import DATA_DIR
@@ -25,12 +26,14 @@ def replay(path: Path) -> None:
         attrs = h5.attrs
         if attrs["env_id"] not in ENV_IDS.values() or attrs["control_mode"] != CONTROL:
             raise ValueError(f"Unsupported task or controller in {path}")
-        legacy = int(attrs.get("schema_version", 1)) == 1
+        schema = int(attrs.get("schema_version", 1))
+        legacy = schema == 1
         task = (resolve_task(attrs["env_id"], "", attrs.get("handoff", "table"))
                 if legacy else attrs["task_name"])
         xy = json.loads(attrs.get("goal_override", "null"))
         config = Config(task, int(attrs.get("max_episode_steps", 50)),
-                        bool(attrs.get("stop_on_success", True)), legacy=legacy,
+                        bool(attrs.get("stop_on_success", True)), legacy=legacy, schema=schema,
+                        robot_id=attrs.get("robot_id", DEFAULT_ROBOT),
                         goal_xy=None if xy is None else tuple(xy))
         with create_backend(attrs.get("backend", "maniskill"), config) as backend:
             state = backend.reset(int(attrs["seed"]))
@@ -43,6 +46,8 @@ def replay(path: Path) -> None:
                     actual[key] = np.concatenate([getattr(arm, key) for arm in state.robots])
                 if config.arms == 2:
                     actual["arm_grasped"] = [arm.grasped for arm in state.robots]
+                if schema >= 3:
+                    actual["cube_stationary"] = state.cube.stationary
                 if not legacy:
                     actual.update(raw_state=state.raw_state, stage=state.stage,
                                   on_table=state.cube.on_table, timestamps=state.time)

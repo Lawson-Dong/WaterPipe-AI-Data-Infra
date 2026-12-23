@@ -1,12 +1,12 @@
-"""MuJoCo contact physics, Panda joint servos and offscreen RGB."""
+"""MuJoCo contact physics, joint servos and offscreen RGB."""
 
 import mujoco as mj
 import numpy as np
 
 from ..backend_interface import BaseSimulationBackend
 from ..types import Config, ObjectState, RobotState
-from .robots.panda import REST
-from .scenes.tabletop import build_scene, sample_scene
+from .scenes.tabletop import build_scene
+from ..sampling import sample_scene
 
 INTEGRATION = mj.mjtState.mjSTATE_INTEGRATION
 
@@ -20,8 +20,8 @@ class MuJoCoBackend(BaseSimulationBackend):
     def __init__(self, config: Config):
         super().__init__(config)
         if config.renderer != "opengl" or config.legacy:
-            raise ValueError("MuJoCo requires the OpenGL renderer and schema v2")
-        self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, self.simulation_frequency))
+            raise ValueError("MuJoCo requires the OpenGL renderer and schema v2 or newer")
+        self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, self.simulation_frequency, self.spec))
         self.data = mj.MjData(m)
         self.renderer = None
         self.substeps = self.simulation_frequency // self.control_frequency
@@ -40,18 +40,18 @@ class MuJoCoBackend(BaseSimulationBackend):
         m.site("goal").pos[:] = self.goal
         # The only initialization of the free joint. All later motion comes from mj_step.
         d.joint("cube").qpos[:] = initial
-        d.qpos[:m.nu] = np.tile(REST, self.config.arms)
+        d.qpos[:m.nu] = np.tile(self.spec.home, self.config.arms)
         d.ctrl[:] = d.qpos[:m.nu]
         mj.mj_forward(m, d)
 
     def _advance(self, action: np.ndarray) -> None:
         m, d = self.model, self.data
         for i in range(self.config.arms):
-            j = 9 * i
-            command = action[8*i:8*i+8]
-            d.ctrl[j:j+7] = d.qpos[j:j+7] + .1 * command[:7]
-            # Same commanded slide range as Panda PD mimic. Physical travel is 0..40 mm.
-            d.ctrl[j+7:j+9] = .015 + .025 * float(command[7])
+            j = self.spec.state_dim * i
+            k, width = self.spec.dof, self.spec.action_dim
+            command = action[width*i:width*(i+1)]
+            d.ctrl[j:j+k] = d.qpos[j:j+k] + self.spec.delta_limit * command[:k]
+            d.ctrl[j+k:j+self.spec.state_dim] = self.spec.slide_target(float(command[-1]))
         mj.mj_step(m, d, nstep=self.substeps)
         # Update site transforms, constraints and contact forces at the new time.
         mj.mj_forward(m, d)
@@ -73,15 +73,15 @@ class MuJoCoBackend(BaseSimulationBackend):
 
     def _robot(self, index: int, touching: set[int]) -> RobotState:
         m, d = self.model, self.data
-        j = 9 * index
+        j = self.spec.state_dim * index
         site = d.site(f"arm{index}_tcp")
         jac = np.empty((6, m.nv))
         mj.mj_jacSite(m, d, jac[:3], jac[3:], site.id)
         quat = np.empty(4)
         mj.mju_mat2Quat(quat, site.xmat)
         both = all(pad in touching for pad in self.pads[index])
-        return RobotState(d.qpos[j:j+9].copy(), d.qvel[j:j+9].copy(),
-                          np.r_[site.xpos, quat], both, jac[:, j:j+7].copy())
+        return RobotState(d.qpos[j:j+self.spec.state_dim].copy(), d.qvel[j:j+self.spec.state_dim].copy(),
+                          np.r_[site.xpos, quat], both, jac[:, j:j+self.spec.dof].copy())
 
     def _read(self):
         d = self.data

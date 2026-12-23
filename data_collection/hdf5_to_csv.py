@@ -10,6 +10,7 @@ if __name__ == "__main__" and not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
 from data_collection import CSV_DIR, DATA_DIR
 from data_collection.trajectory import verify
 
@@ -18,7 +19,8 @@ def csv_path(source: Path, directory: Path = CSV_DIR) -> Path:
     return directory / f"{source.stem}.csv"
 
 
-def column_names(obs_dim, arms=1):
+def column_names(obs_dim: int, arms: int = 1, robot_id: str = DEFAULT_ROBOT):
+    spec = ROBOTS[robot_id]
     prefixes = ("",) if arms == 1 else ("left_arm_", "right_arm_")
     names = ["step", "sim_time_s"]
     poses = ("tcp", "cube") if arms == 1 else ("left_arm_tcp", "right_arm_tcp", "cube")
@@ -27,16 +29,16 @@ def column_names(obs_dim, arms=1):
         names.extend(f"{label}_{q}" for q in ("qw", "qx", "qy", "qz"))
     names.extend(f"goal_{axis}_m" for axis in "xyz")
     for arm in prefixes:
-        names.extend(f"{arm}joint_{i}_angle_rad" for i in range(1, 8))
+        names.extend(f"{arm}joint_{i}_angle_rad" for i in range(1, spec.dof + 1))
         names.extend([f"{arm}left_finger_position_m", f"{arm}right_finger_position_m"])
     for arm in prefixes:
-        names.extend(f"{arm}joint_{i}_velocity_rad_s" for i in range(1, 8))
+        names.extend(f"{arm}joint_{i}_velocity_rad_s" for i in range(1, spec.dof + 1))
         names.extend([f"{arm}left_finger_velocity_m_s", f"{arm}right_finger_velocity_m_s"])
     if arms == 2:
         names.extend(["left_arm_grasped", "right_arm_grasped"])
     names.extend(["is_grasped", "success"])
     for arm in prefixes:
-        names.extend(f"{arm}joint_{i}_action" for i in range(1, 8))
+        names.extend(f"{arm}joint_{i}_action" for i in range(1, spec.dof + 1))
         names.append(f"{arm}gripper_action")
     names.extend(["reward", "terminated", "truncated"])
     names.extend(f"obs_{i}" for i in range(obs_dim))
@@ -82,7 +84,8 @@ def convert(source: Path, directory: Path = CSV_DIR) -> Path:
     with h5py.File(source, "r") as h5:
         with partial.open("x", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream)
-            writer.writerow(column_names(h5["obs"].shape[1], int(h5.attrs.get("num_arms", 1))))
+            writer.writerow(column_names(h5["obs"].shape[1], int(h5.attrs.get("num_arms", 1)),
+                                         h5.attrs.get("robot_id", DEFAULT_ROBOT)))
             writer.writerows(rows(h5))
     partial.rename(target)
     return target

@@ -1,1 +1,0 @@
-"""Procedural robot models."""

@@ -6,12 +6,15 @@ import numpy as np
 
 from configs.camera import overview
 
-from ..robots.panda import add_panda, vec
-from ...types import HALF_SIZE, GOAL_RADIUS
+from importlib import import_module
+from robotics_model.common.spec import RobotSpec
+from ...types import HALF_SIZE, GOAL_MARKER_RADIUS
 
 
-def build_scene(arms: int, hz: int) -> str:
-    root = Element("mujoco", model="WaterPipe Panda")
+def build_scene(arms: int, hz: int, spec: RobotSpec) -> str:
+    model = import_module(f"robotics_model.{spec.robot_id}.assets.mjcf")
+    vec = model.vec
+    root = Element("mujoco", model=spec.model)
     SubElement(root, "compiler", angle="radian", autolimits="true")
     SubElement(root, "option", timestep=str(1/hz), cone="elliptic", impratio="10",
                integrator="implicitfast", iterations="60", tolerance="1e-10")
@@ -36,25 +39,10 @@ def build_scene(arms: int, hz: int) -> str:
     SubElement(world, "geom", name="table", type="box", size=".75 1.21 .025" if dual else "1.2 .85 .025",
                pos="-.12 0 -.025", rgba=".48 .59 .65 1")
     for i in range(arms):
-        add_panda(world, drives, i, dual)
+        model.add_robot(world, drives, i, dual)
     cube = SubElement(world, "body", name="cube")
     SubElement(cube, "freejoint", name="cube")
     SubElement(cube, "geom", name="cube", type="box", size=vec([HALF_SIZE]*3),
                rgba=".95 .10 .05 1", density="1000")
-    SubElement(world, "site", name="goal", size=str(GOAL_RADIUS), rgba=".1 1 .45 .34")
+    SubElement(world, "site", name="goal", size=str(GOAL_MARKER_RADIUS), rgba=".1 1 .45 .34")
     return tostring(root, encoding="unicode")
-
-
-def sample_scene(task: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
-    rng = np.random.default_rng(seed)
-    if task in ("pick", "pick_place"):
-        start, goal = rng.uniform(-.1, .1, (2, 2))
-        if task == "pick_place" and np.linalg.norm(start-goal) < .1:
-            goal[1] = -.1 if start[1] >= 0 else .1
-    else:
-        start, goal = rng.uniform(-.05, .05, (2, 2))
-        start[1] -= .15
-        goal[1] += .15
-    half_yaw = rng.uniform(-np.pi/2, np.pi/2)
-    height = HALF_SIZE + (rng.uniform(0, .3) if task in ("pick", "table") else 0.)
-    return np.r_[start, HALF_SIZE, np.cos(half_yaw), 0., 0., np.sin(half_yaw)], np.r_[goal, height]

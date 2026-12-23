@@ -56,11 +56,11 @@ def _array(tensor) -> np.ndarray:
     return tensor[0].detach().cpu().numpy().copy()
 
 
-def _robot(arm, held: bool) -> RobotState:
+def _robot(arm, held: bool, dof: int) -> RobotState:
     tcp = _array(arm.tcp.pose.raw_pose)
     # PhysX describes revolute axes as the X columns of joint world frames.
     frames = np.stack([j.global_pose.sp.to_transformation_matrix()
-                       for j in arm.robot.get_active_joints()[:7]])
+                       for j in arm.robot.get_active_joints()[:dof]])
     axes = frames[:, :3, 0]
     linear = np.cross(axes, tcp[:3] - frames[:, :3, 3])
     return RobotState(_array(arm.robot.get_qpos()), _array(arm.robot.get_qvel()),
@@ -87,8 +87,13 @@ class ManiSkillBackend(BaseSimulationBackend):
         task_id = ENV_IDS[config.task]
         if config.task in ("air_handoff", "dual_arm"):
             task_id = air_handoff.AIR_ID if config.legacy else "PandaDualPlace-v1"
+        options = dict(robot_init_qpos_noise=0.0)
+        if config.robot_id == "ur5":
+            from .scenes.ur5 import SCENE_ID
+            task_id = SCENE_ID
+            options = dict(task_name=config.task, arm_count=config.arms)
         env = gym.make(
-            task_id, num_envs=1, robot_init_qpos_noise=0.0,
+            task_id, num_envs=1, **options,
             max_episode_steps=config.steps, obs_mode="state", control_mode=CONTROL,
             sim_backend="cpu", render_backend="cpu" if self.native else "none",
             render_mode=("human" if config.viewer else "rgb_array") if self.native else None,
@@ -96,7 +101,7 @@ class ManiSkillBackend(BaseSimulationBackend):
             viewer_camera_configs=dict(width=960, height=720),
         )
         env = CPUGymWrapper(env, ignore_terminations=not (config.legacy and config.stop_on_success))
-        self.env = TwoRobotWrapper(env) if config.arms == 2 else env
+        self.env = TwoRobotWrapper(env) if config.schema < 3 and config.arms == 2 else env
         self.task = env.unwrapped
         self.simulation_frequency = self.task.sim_freq
         self.control_frequency = self.task.control_freq
@@ -109,18 +114,26 @@ class ManiSkillBackend(BaseSimulationBackend):
             self._close()
             self._open()
         self.obs, self.info = self.env.reset(seed=seed)
+        if self.config.schema >= 3:
+            from .cpu import CPUScene
+            self.cpu = CPUScene(self.task, self.arms, self.spec)
         if self.config.goal_xy is not None:
             # Only the visual goal marker is repositioned.
             goal = self.task.goal_site.pose.p.new_tensor([[*self.config.goal_xy, HALF_SIZE]])
             self.task.goal_site.set_pose(Pose.create_from_pq(goal))
 
     def _advance(self, action: np.ndarray) -> None:
+        if self.config.schema >= 3:
+            self.cpu.advance(action)
+            return
         self.obs, self.reward, self.terminated, self.truncated, self.info = self.env.step(action)
 
     def _read(self):
+        if self.config.schema >= 3:
+            return self.cpu.read()
         task = self.task
         held = self.info.get("arm_grasped", [self.info["is_grasped"]])
-        arms = tuple(_robot(arm, bool(grip)) for arm, grip in zip(self.arms, held))
+        arms = tuple(_robot(arm, bool(grip), self.spec.dof) for arm, grip in zip(self.arms, held))
         force = task.scene.get_pairwise_contact_forces(task.cube, task.table_scene.table)
         cube = ObjectState(_array(task.cube.pose.raw_pose), _array(task.goal_site.pose.p),
                            bool(force[0, 2].abs() > 0.01), bool(task.cube.is_static()[0]))

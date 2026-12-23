@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from simulation_backend.types import STAGE_TOLERANCE_M
+
 
 def check_handoff(h5):
     """Cross-check a successful transfer from the saved contact and pose history."""
@@ -22,7 +24,7 @@ def check_handoff(h5):
         flight = slice(lift[0], carry[-1] + 1)
         if not high[flight].all() or not (left | right)[flight].all():
             raise ValueError("Interrupted airborne transfer")
-        placed = np.linalg.norm(cube - goal, axis=1) <= 0.025
+        placed = np.linalg.norm(cube - goal, axis=1) <= STAGE_TOLERANCE_M
         released = ~(left | right) & (np.abs(cube[:, 2] - goal[:, 2]) < 0.002)
         if not (released & placed)[success].all():
             raise ValueError("Successful handoff must end with a released cube on target")
@@ -40,7 +42,7 @@ def check_table_relay(h5) -> None:
     left, right = h5["arm_grasped"][:].T
     cube = h5["cube_pose"][:, :3]
     high = cube[:, 2] >= 0.08 - 1e-6
-    near = np.linalg.norm(cube - h5["goal_pos"][:], axis=1) <= 0.025
+    near = np.linalg.norm(cube - h5["goal_pos"][:], axis=1) <= STAGE_TOLERANCE_M
     supported = h5["on_table"][:] & (np.abs(cube[:, 2] - .02) < .002)
     released = supported & ~left & ~right
     if not (near & released)[success].all():

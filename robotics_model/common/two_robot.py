@@ -1,16 +1,19 @@
-"""Airborne handoff and tabletop relay for two Panda arms."""
+"""Airborne handoff and tabletop relay for two arms."""
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from control_algorithm.common.policy import PickPolicy, smooth_progress
-from control_algorithm.single_arm.pick_place import PickPlacePolicy
+from .policy import PickPolicy, smooth_progress
+from .pick_place import PickPlacePolicy, landing_target
 from simulation_backend import BaseSimulationBackend
 from simulation_backend.types import HALF_SIZE
 
 
 class AirHandoffPolicy:
     """Grip opposite edges of the cube, with both wrists tilted inward."""
+
+    wait_y = .085
+    clear_y = .16
 
     def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
@@ -23,22 +26,29 @@ class AirHandoffPolicy:
         self.rate = min(2.55, 200 / duration)
         self.phase = "A: approach"
         # Align with the closest face of the randomly rotated square.
-        quat = task.get_object_state().pose[[4, 5, 6, 3]]
-        yaw = Rotation.from_quat(quat).as_euler("xyz", degrees=True)[2]
-        self.yaw = (yaw + 45) % 90 - 45
+        self.yaw = np.rad2deg(self.a.yaw)
         # Each finger pad grips one half, leaving clearance for the other arm.
-        offset = 0.0106
-        height = 0.145 if steps < 160 else 0.20
+        offset = task.spec.handoff_offset
+        height = 0.145 if steps < 160 else task.spec.handoff_height
         self.grab = self.start + Rotation.from_euler("z", self.yaw, degrees=True).apply(
             [0, -offset, offset]
         )
         self.high = np.array([*self.grab[:2], height])
         self.pass_a = np.array([0., -offset * np.sqrt(2), height])
         self.pass_b = np.array([0., offset * np.sqrt(2), height])
-        self.wait_b = np.array([0., 0.085, height])
-        self.rest_a = np.array([0., -0.16, height])
+        self.wait_b = np.array([0., self.wait_y, height])
+        self.rest_a = np.array([0., -self.clear_y, height])
         self.above = np.array([self.goal[0], self.goal[1] + offset, height])
         self.place = self.goal + [0., offset, offset]
+
+    def landing(self, t: float, offset: np.ndarray) -> tuple[np.ndarray, float]:
+        approach = smooth_progress((t - 153) / 14)
+        finish = smooth_progress((t - 169) / 6)
+        grip = -1 + smooth_progress((t - 163) / 6)
+        return landing_target(self.above, self.goal, offset, approach, finish), grip
+
+    def opening(self, t: float) -> float:
+        return .16 + .84 * smooth_progress((t - 176) / 3)
 
     def __call__(self, step: int) -> np.ndarray:
         task = self.task
@@ -88,6 +98,7 @@ class AirHandoffPolicy:
             pa = move(114, 138, self.pass_a, self.rest_a)
             self.phase = "A: release"
 
+        grip_b = -1 if 104 <= t < 176 else 1
         if t < 84:
             pb = move(0, 40, b.initial_tcp, self.wait_b)
         elif t < 120:
@@ -97,11 +108,13 @@ class AirHandoffPolicy:
             self.phase = "B: carry"
         elif t < 176:
             # Compensate for the actual grasp offset before touching the table.
-            if stage == 3 and t >= 160:
-                self.place = self.goal + (pos_b - cube) - [0., 0., 0.0005]
-            pb = move(153, 172, self.above, self.place)
+            pb, grip_b = self.landing(t, pos_b - cube)
+            if stage == 4:
+                pb = pos_b.copy()
+            self.place = pb
             self.phase = "B: lower"
         else:
+            grip_b = self.opening(t)
             pb = move(180, 196, self.place, self.above)
             self.phase = "B: release" if t < 180 else "B: retreat"
 
@@ -112,12 +125,16 @@ class AirHandoffPolicy:
         rot_b = Rotation.from_euler("x", tilt_b, degrees=True) * b.down
         return np.concatenate((
             a.track(pa, -1 if 34 <= t < 111 else 1, rot_a),
-            b.track(pb, -1 if 104 <= t < 176 else 1, rot_b),
+            b.track(pb, grip_b, rot_b),
         ))
 
 
 class TwoRobotPolicy:
     """Left places the cube at the center. Right picks it up from its measured pose."""
+
+    pick = PickPolicy
+    place = PickPlacePolicy
+    parking_y = .23
 
     def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
@@ -131,9 +148,9 @@ class TwoRobotPolicy:
         self.wait_steps = max(1, int(steps * 0.15))
         self.phase = "Left: approach"
         center = np.array([self.start[0], 0., HALF_SIZE])
-        self.left = PickPlacePolicy(task, self.left_steps, arm=0, goal=center)
-        self.right = PickPolicy(task, self.right_steps, arm=1)
-        self.wait_pose = np.array([self.start[0], .14, .10] if self.compact else [0., .23, .19])
+        self.left = self.place(task, self.left_steps, arm=0, goal=center)
+        self.right = self.pick(task, self.right_steps, arm=1)
+        self.wait_pose = np.array([self.start[0], .14, .10] if self.compact else [0., self.parking_y, .19])
 
     def __call__(self, step: int) -> np.ndarray:
         if step < self.left_steps:
@@ -142,7 +159,7 @@ class TwoRobotPolicy:
         else:
             # Move away from the shared workspace before the right gripper descends.
             u = smooth_progress((step - self.left_steps + 1) / self.clear_steps)
-            target = (1 - u) * self.left.above_goal + u * np.array([0., -.22, .185])
+            target = (1 - u) * self.left.above_goal + u * np.array([0., -self.parking_y, .185])
             left_action = self.left.track(target, 1)
             self.phase = "Clear center"
 
@@ -153,7 +170,7 @@ class TwoRobotPolicy:
             if step == self.right_start:
                 # Re-read the actual cube position after release; never teleport it.
                 duration = 50 if self.compact else self.right_steps
-                controller = PickPlacePolicy if self.task.config.task == 'dual_arm' else PickPolicy
+                controller = self.place if self.task.config.task == 'dual_arm' else self.pick
                 self.right = controller(self.task, duration, arm=1)
                 if self.compact:
                     self.right.grip_steps = 2

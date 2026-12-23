@@ -5,19 +5,22 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
+from itertools import product
 import unittest
 
 import h5py
 import numpy as np
 
-from control_algorithm.common.environment import POLICIES, resolve_task
+from robotics_model.common.environment import resolve_task
+from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
+from simulation_backend.types import TASKS
 from data_collection import DATA_DIR
 from data_collection.replay import replay
 from data_collection.runner import collect, parse_args, run
 from data_collection.trajectory import verify
 from simulation_backend import Config, create_backend
-from simulation_backend.select_backend import BACKENDS
+from simulation_backend.backend_factory import BACKENDS
 
 CACHE = Path(__file__).resolve().parents[1] / ".cache"
 
@@ -28,14 +31,15 @@ class BackendTests(unittest.TestCase):
         CACHE.mkdir(exist_ok=True)
 
     def setUp(self):
-        tmp = TemporaryDirectory(dir=CACHE, prefix="integration_")
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(mkdtemp(dir=CACHE, prefix="integration_"))
 
     def check_episode(self, path: Path, backend: str, task: str, rgb: bool) -> dict:
         verify(path)
         with h5py.File(path) as h:
             n = len(h["actions"])
+            self.assertEqual(h.attrs["schema_version"], 3)
+            spec = ROBOTS[h.attrs["robot_id"]]
+            self.assertEqual(json.loads(h.attrs["joint_names"]), list(spec.joint_names))
             self.assertEqual(h.attrs["backend"], backend)
             self.assertEqual(h.attrs["task_name"], task)
             self.assertEqual(len(h["raw_state"]), n + 1)
@@ -60,32 +64,41 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(rows[0]["reward"], "")
                 np.testing.assert_allclose([float(r[key]) for r in rows[1:]], h["actions"][:, 0], atol=1e-7)
                 np.testing.assert_allclose([float(r["sim_time_s"]) for r in rows], h["timestamps"][:])
-                self.assertEqual(len(reader.fieldnames), 92 if h.attrs["num_arms"] == 1 else 151)
+                arms = int(h.attrs["num_arms"])
+                self.assertEqual(len(reader.fieldnames), len(rows[0]))
+                self.assertTrue(all(None not in r and None not in r.values() for r in rows))
+                self.assertEqual(h["qpos"].shape, (n+1, arms*spec.state_dim))
+                self.assertEqual(h["obs"].shape, (n+1, spec.observation_dim(arms)))
+                self.assertEqual(h["actions"].shape, (n, arms*spec.action_dim))
+                self.assertEqual(len([k for k in reader.fieldnames if k.endswith("_action")]),
+                                 spec.action_dim*arms)
             layout = {k: (v.shape, v.dtype.str) for k, v in h.items() if k != "raw_state"}
         replay(path)
         return layout
 
     def test_tasks_and_schema(self):
-        for task in POLICIES:
+        for robot, task in product(ROBOTS, TASKS):
             reference = None
             for backend in BACKENDS:
-                with self.subTest(backend=backend, task=task):
+                with self.subTest(backend=backend, robot=robot, task=task):
                     rgb = task in ("pick_place", "air_handoff")
-                    args = ["--backend", backend, "--task", task, "--seed", "0",
+                    args = ["--backend", backend, "--robot", robot, "--task", task, "--seed", "0",
                             "--output-dir", str(self.root), "--log-every", "500"]
                     if rgb:
                         args.append("--rgb")
                     with redirect_stdout(io.StringIO()):
                         path, = run(parse_args(args))
+                    with h5py.File(path) as h:
+                        self.assertEqual(h.attrs["robot_id"], robot)
                     schema = self.check_episode(path, backend, task, rgb)
                     if reference is not None:
                         self.assertEqual(schema, reference)
                     reference = schema
 
     def test_batch_goals_and_early_termination(self):
-        for backend in BACKENDS:
-            with self.subTest(backend=backend):
-                args = parse_args(["--backend", backend, "--task", "pick-place", "--episodes", "2",
+        for backend, robot in product(BACKENDS, ROBOTS):
+            with self.subTest(backend=backend, robot=robot):
+                args = parse_args(["--backend", backend, "--robot", robot, "--task", "pick-place", "--episodes", "2",
                                    "--seed", "41", "--goal-xy", ".04", "-.08", "--stop-on-success",
                                    "--output-dir", str(self.root), "--rgb"])
                 with redirect_stdout(io.StringIO()):
@@ -100,16 +113,16 @@ class BackendTests(unittest.TestCase):
                     self.check_episode(path, backend, "pick_place", True)
 
     def test_no_grip_failure_and_close(self):
-        for backend in BACKENDS:
-            with self.subTest(backend=backend):
-                with create_backend(backend, Config("air_handoff", 140)) as env:
+        for backend, robot in product(BACKENDS, ROBOTS):
+            with self.subTest(backend=backend, robot=robot):
+                with create_backend(backend, Config("air_handoff", 140, robot_id=robot)) as env:
                     state = env.reset(0)
-                    policy = POLICIES["air_handoff"][1](env, 140)
+                    policy = policy_for(robot, "air_handoff")(env, 140)
                     with self.assertRaises(ValueError):
-                        env.step(np.zeros(8))
+                        env.step(np.zeros(env.spec.action_dim))
                     for i in range(140):
                         action = policy(i)
-                        action[7::8] = 1
+                        action[env.spec.dof::env.spec.action_dim] = 1
                         transition = env.step(action)
                         self.assertFalse(transition.state.success)
                         self.assertFalse(transition.state.grasped)
@@ -125,27 +138,29 @@ class BackendTests(unittest.TestCase):
                     env.reset()
 
     def test_action_contract(self):
-        for backend in BACKENDS:
-            with self.subTest(backend=backend):
-                with create_backend(backend, Config("pick_place", 20)) as env:
+        for backend, robot in product(BACKENDS, ROBOTS):
+            with self.subTest(backend=backend, robot=robot):
+                with create_backend(backend, Config("pick_place", 20, robot_id=robot)) as env:
                     initial = env.reset(0)
                     arm = initial.robots[0]
-                    self.assertEqual(arm.jacobian.shape, (6, 7))
-                    np.testing.assert_allclose(arm.tcp_pose[:3], [0, 0, .1698], atol=.001)
-                    np.testing.assert_allclose(arm.qpos[7:], .04, atol=.001)
-                    move = np.zeros(8, dtype=np.float32)
-                    move[0], move[7] = .3, -1
+                    k = env.spec.dof
+                    self.assertEqual(arm.jacobian.shape, (6, k))
+                    np.testing.assert_allclose(arm.tcp_pose[:3], [0, 0, .1698 if robot == DEFAULT_ROBOT else .19], atol=.001)
+                    np.testing.assert_allclose(arm.qpos[k:], .04, atol=.001)
+                    move = np.zeros(env.spec.action_dim, dtype=np.float32)
+                    move[0], move[k] = .3, -1
                     env.step(move)
                     moved = env.get_robot_state()
                     self.assertGreater(moved.qpos[0], arm.qpos[0])
                     self.assertGreater(moved.tcp_pose[1], arm.tcp_pose[1])
-                    self.assertLess(moved.qpos[7:].mean(), arm.qpos[7:].mean())
-                    move[0], move[7] = 0., 1.
+                    self.assertLess(moved.qpos[k:].mean(), arm.qpos[k:].mean())
+                    move[0], move[k] = 0., 1.
                     for _ in range(8):
                         env.step(move)
-                    self.assertGreater(env.get_robot_state().qpos[7:].mean(), .035)
+                    self.assertGreater(env.get_robot_state().qpos[k:].mean(), .035)
 
     def test_legacy_cli(self):
+        self.assertEqual(parse_args([]).robot, DEFAULT_ROBOT)
         self.assertEqual(parse_args([]).backend, "maniskill")
         for argv, expected in (([], "pick_place"), (["-e", "PickCube-v1"], "pick"),
                                (["--env-id", "TwoRobotPickCube-v1"], "air_handoff"),
@@ -155,12 +170,12 @@ class BackendTests(unittest.TestCase):
 
     def test_history(self):
         old = []
-        for path in DATA_DIR.glob("*.h5"):
+        for path in [*DATA_DIR.glob("*.h5"), *(CACHE/"final_examples"/"data").glob("*.h5")]:
             with h5py.File(path) as h:
-                if int(h.attrs.get("schema_version", 1)) == 1:
+                if int(h.attrs.get("schema_version", 1)) in (1, 2):
                     old.append(path)
         if not old:
-            self.skipTest("No local v1 recordings")
+            self.skipTest("No local v1 or v2 recordings")
         for path in old:
             with self.subTest(file=path.name):
                 replay(path)

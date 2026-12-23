@@ -6,9 +6,10 @@ import json
 import numpy as np
 
 from configs.camera import overview
+from robotics_model.common.registry import ROBOTS
 
 from .tasks import TaskProgress
-from .types import CONTROL, ENV_IDS, Config, ObjectState, RobotState, SimulationState, Transition
+from .types import FINAL_PLACEMENT_TOLERANCE_M, CONTROL, ENV_IDS, Config, ObjectState, RobotState, SimulationState, Transition
 
 
 class BaseSimulationBackend(ABC):
@@ -20,6 +21,7 @@ class BaseSimulationBackend(ABC):
 
     def __init__(self, config: Config):
         self.config = config
+        self.spec = ROBOTS[config.robot_id]
         self._state: SimulationState | None = None
         self._window = None
         self.closed = False
@@ -31,7 +33,7 @@ class BaseSimulationBackend(ABC):
         self.seed = int(np.random.default_rng().integers(2**31)) if seed is None else int(seed)
         self.tick = 0
         self.done = False
-        self.progress = TaskProgress(self.config.task)
+        self.progress = TaskProgress(self.config.task, self.spec, self.config.schema)
         self._reset(self.seed)
         self._state = self._snapshot()
         return self._state
@@ -52,12 +54,12 @@ class BaseSimulationBackend(ABC):
                                self.progress.stage, success, raw)
 
     def step(self, action: np.ndarray) -> Transition:
-        """Per arm, seven normalized joint deltas and an absolute finger target."""
+        """Per arm, normalized joint deltas and an absolute finger target."""
         if self.closed or self._state is None or self.done:
             raise RuntimeError("Reset an open backend before stepping")
         action = np.asarray(action, dtype=np.float32)
-        if action.shape != (8 * self.config.arms,) or not np.all(np.abs(action) <= 1):
-            raise ValueError("Expected 8 finite values in [-1, 1] per arm")
+        if action.shape != (self.spec.action_dim * self.config.arms,) or not np.all(np.abs(action) <= 1):
+            raise ValueError(f"Expected {self.spec.action_dim} finite values in [-1, 1] per arm")
         self._advance(action)
         self.tick += 1
         self._state = self._snapshot()
@@ -95,7 +97,7 @@ class BaseSimulationBackend(ABC):
         if self.visible:
             if self._window is None:
                 from .window import Window
-                self._window = Window(f"{self.name} | Franka Panda | {self.config.task}")
+                self._window = Window(f"{self.name} | {self.spec.model} | {self.config.task}")
             self.visible = self._window.show(image, self.tick, state, self.config.steps, phase)
         return cv2.resize(image, (256, 256), interpolation=cv2.INTER_AREA)
 
@@ -111,8 +113,14 @@ class BaseSimulationBackend(ABC):
                       camera="overview", renderer=c.renderer)
         if c.renderer == "opengl":
             camera.update(overview(c.arms))
-        return dict(backend=self.name, backend_version=self.version, schema_version=2,
-                    robot_model="Franka Panda", robot=",".join(["panda"] * c.arms),
+        return dict(backend=self.name, backend_version=self.version, schema_version=c.schema,
+                    robot_id=self.spec.robot_id, robot_model=self.spec.model,
+                    robot=",".join([self.spec.robot_id] * c.arms),
+                    joint_names=json.dumps(self.spec.joint_names), arm_dof=self.spec.dof,
+                    gripper_type=self.spec.gripper_type, action_dim=c.arms*self.spec.action_dim,
+                    observation_dim=self.spec.observation_dim(c.arms),
+                    placement_tolerance=FINAL_PLACEMENT_TOLERANCE_M,
+                    final_position_error=self.get_state().position_error,
                     num_arms=c.arms, task_name=c.task, env_id=ENV_IDS[c.task], seed=self.seed,
                     simulation_frequency=self.simulation_frequency, control_frequency=self.control_frequency,
                     control_hz=self.control_frequency, control_mode=CONTROL, obs_mode="state",

@@ -1,4 +1,4 @@
-"""Single-episode HDF5 recording and validation for Panda PickCube."""
+"""Single-episode HDF5 recording and validation for tabletop manipulation."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -9,7 +9,9 @@ import h5py
 import numpy as np
 
 from data_collection.validation import check_handoff, check_table_relay
-from simulation_backend.types import SimulationState, Transition
+from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
+from simulation_backend.types import (FINAL_PLACEMENT_TOLERANCE_M, PLACEMENT_TASKS,
+                                      SimulationState, Transition)
 
 
 class Episode:
@@ -24,8 +26,9 @@ class Episode:
             values = np.concatenate([getattr(arm, name) for arm in state.robots])
             self.samples[name].append(values.astype(np.float32))
         self.samples["obs"].append(state.observation())
-        self.samples["cube_pose"].append(state.cube.pose.astype(np.float32))
-        self.samples["goal_pos"].append(state.cube.goal.astype(np.float32))
+        self.samples["cube_pose"].append(state.cube.pose.astype(np.float64))
+        self.samples["goal_pos"].append(state.cube.goal.astype(np.float64))
+        self.samples["cube_stationary"].append(state.cube.stationary)
         self.samples["raw_state"].append(state.raw_state)
         self.samples["timestamps"].append(state.time)
         self.samples["stage"].append(state.stage)
@@ -42,7 +45,7 @@ class Episode:
         self.samples["rewards"].append(result.reward)
         self.samples["terminated"].append(result.terminated)
         self.samples["truncated"].append(result.truncated)
-        if len(self.samples["actions"]) == 32:
+        if len(self.samples["actions"]) >= (32 if "rgb" in self.samples else 1024):
             self._flush()
 
     def _flush(self, **metadata):
@@ -81,25 +84,35 @@ def verify(path):
         arms = int(h5.attrs.get("num_arms", 1))
         if arms not in (1, 2):
             raise ValueError(f"Unsupported arm count: {arms}")
+        schema = int(h5.attrs.get("schema_version", 1))
+        spec = ROBOTS[h5.attrs["robot_id"] if schema >= 3 else DEFAULT_ROBOT]
         widths = {
-            "obs": h5.attrs["obs_dim"], "qpos": 9 * arms, "qvel": 9 * arms, "tcp_pose": 7 * arms,
+            "obs": h5.attrs["obs_dim"], "qpos": spec.state_dim * arms, "qvel": spec.state_dim * arms, "tcp_pose": 7 * arms,
             "cube_pose": 7, "goal_pos": 3, "is_grasped": 0, "success": 0,
-            "actions": 8 * arms, "rewards": 0, "terminated": 0, "truncated": 0,
+            "actions": spec.action_dim * arms, "rewards": 0, "terminated": 0, "truncated": 0,
         }
         if arms == 2:
             widths["arm_grasped"] = arms
-        schema = int(h5.attrs.get("schema_version", 1))
-        if schema == 2:
+        if schema == 3:
+            widths["cube_stationary"] = 0
+            expected = dict(robot_model=spec.model, joint_names=json.dumps(spec.joint_names),
+                            arm_dof=spec.dof, action_dim=spec.action_dim*arms,
+                            observation_dim=spec.observation_dim(arms), gripper_type=spec.gripper_type,
+                            placement_tolerance=FINAL_PLACEMENT_TOLERANCE_M)
+            for key, value in expected.items():
+                if h5.attrs.get(key) != value:
+                    raise ValueError(f"Invalid v3 metadata: {key}")
+        if schema in (2, 3):
             required = ("backend", "backend_version", "robot_model", "task_name", "seed",
                         "simulation_frequency", "control_frequency", "control_mode", "camera_config",
                         "raw_state_format", "reward_mode")
             if not all(key in h5.attrs for key in required):
-                raise ValueError("Incomplete schema v2 metadata")
+                raise ValueError("Incomplete episode metadata")
             raw = h5["raw_state"]
             if raw.ndim != 2 or raw.shape[1] == 0:
                 raise ValueError("Missing native state")
             widths.update(raw_state=raw.shape[1], timestamps=0, stage=0, on_table=0)
-            if widths["obs"] != (42 if arms == 1 else 66):
+            if widths["obs"] != spec.observation_dim(arms):
                 raise ValueError("Inconsistent observation width")
             camera = json.loads(h5.attrs["camera_config"])
             if camera["recorded"] != ("rgb" in h5):
@@ -113,7 +126,7 @@ def verify(path):
                 raise ValueError(f"Invalid dataset: {key}")
         if arms == 2 and not np.array_equal(h5["arm_grasped"][:].any(axis=1), h5["is_grasped"][:]):
             raise ValueError("Inconsistent per-arm grasp flags")
-        if schema == 2:
+        if schema in (2, 3):
             hz = int(h5.attrs["control_frequency"])
             if hz <= 0 or hz != h5.attrs["control_hz"] or not (
                     h5.attrs["simulation_frequency"] >= hz and h5.attrs["simulation_frequency"] % hz == 0):
@@ -144,9 +157,23 @@ def verify(path):
                 raise ValueError("Invalid RGB layout")
             if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
                 raise ValueError("Empty or static RGB output")
-        if schema == 2 and h5.attrs["task_name"] == "dual_arm":
+        if schema in (2, 3) and h5.attrs["task_name"] == "dual_arm":
             check_table_relay(h5)
         distance = np.linalg.norm(h5["cube_pose"][-1, :3] - h5["goal_pos"][-1])
+        if schema == 3:
+            if abs(float(h5.attrs["final_position_error"]) - distance) > 1e-12:
+                raise ValueError("Incorrect final_position_error")
+            if h5.attrs["task_name"] in PLACEMENT_TASKS:
+                errors = np.linalg.norm(h5["cube_pose"][:, :3] - h5["goal_pos"][:], axis=1)
+                complete = (h5["stage"][:] == 4) & h5["on_table"][:] & h5["cube_stationary"][:]
+                complete &= ~h5["is_grasped"][:] & (errors <= FINAL_PLACEMENT_TOLERANCE_M)
+                qpos = h5["qpos"][:].reshape(n+1, arms, spec.state_dim)
+                qvel = h5["qvel"][:].reshape(n+1, arms, spec.state_dim)
+                complete &= (qpos[:, :, spec.dof:] > spec.open_slide - .005).all(axis=(1, 2))
+                complete &= (np.abs(qvel[:, :, :spec.dof]) <= .2).all(axis=(1, 2))
+                complete &= (h5["tcp_pose"][:, 2::7] > .10).all(axis=1)
+                if (h5["success"][:] & ~complete).any():
+                    raise ValueError("Invalid successful placement")
         handoff = check_handoff(h5) if h5.attrs.get("handoff") == "air" else ""
         return (f"{n} steps | success={bool(h5['success'][-1])} | "
                 f"ever_grasped={h5['is_grasped'][:].any()} | "
