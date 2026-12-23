@@ -1,0 +1,17 @@
+.venv/
+.python/
+.cache/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+.env
+/collected_data/data/
+/collected_data/data_csv/
+*.h5
+*.hdf5
+*.log
+imgui.ini
+Thumbs.db
+Desktop.ini
