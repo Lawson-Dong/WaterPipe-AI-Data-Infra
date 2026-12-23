@@ -139,3 +139,8 @@ urllib3==2.8.1
 wcwidth==0.9.6
 webcolors==25.10.0
 websocket-client==1.9.2
+
+etils==1.15.0
+mujoco==3.3.7
+PyOpenGL==4.0.0
+zipp==4.1.2

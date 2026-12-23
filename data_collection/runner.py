@@ -1,4 +1,4 @@
-"""Run a single- or dual-arm episode, verify the HDF5 recording and export a CSV."""
+"""Collect episodes from a single or dual Panda simulation."""
 
 import argparse
 import secrets
@@ -12,116 +12,103 @@ if __name__ == "__main__" and not __package__:
 
 import numpy as np
 
-from control_algorithm.common.environment import (
-    CONTROL, ENVIRONMENTS, TASK_ALIASES, make_env, select_policy,
-)
+from control_algorithm.common.environment import ENVIRONMENTS, POLICIES, TASK_ALIASES, resolve_task
 from control_algorithm.dual_arm import TWO_ROBOT_ID
 from control_algorithm.single_arm import PLACE_ID
-from data_collection import DATA_DIR
+from data_collection import COLLECTED_DIR
 from data_collection.hdf5_to_csv import convert, csv_path
 from data_collection.trajectory import Episode
+from simulation_backend import BaseSimulationBackend, Config, create_backend
+from simulation_backend.select_backend import BACKENDS
+from simulation_backend.types import ENV_IDS, Transition
 
 
-def run(args):
-    import mani_skill
-    import sapien
+def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phase: str) -> None:
+    state = result.state
+    print(f"step={step}/{steps} phase={phase} reward={result.reward:.4f} "
+          f"grasped={state.grasped} success={state.success} "
+          f"terminated={result.terminated} truncated={result.truncated}")
+    for i, arm in enumerate(state.robots):
+        if len(state.robots) > 1:
+            print("  left" if i == 0 else "  right", f"grasped={arm.grasped}")
+        print("  action", action[8*i:8*i+8], "\n  qpos  ", arm.qpos, "\n  qvel  ", arm.qvel)
 
-    env_id = args.env or TASK_ALIASES[args.task]
-    dual = env_id == TWO_ROBOT_ID
-    handoff = (args.handoff or "air") if dual else "none"
-    prefix, policy_class = select_policy(env_id, handoff)
-    if args.seed is None:
-        args.seed = secrets.randbelow(2**31) if handoff == "air" else 0
-    output = args.output or DATA_DIR / f"{prefix}_{args.seed}_{datetime.now():%Y%m%d_%H%M%S_%f}.h5"
-    for path in (output, csv_path(output)):
+
+def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Path,
+            log_every: int = 20, fps: int = 10) -> bool:
+    for path in (output, csv_path(output, csv_dir)):
         if path.exists() or path.with_name(path.name + ".partial").exists():
             raise FileExistsError(f"Output or partial file already exists: {path}")
-    native = args.renderer == "sapien"
-    env = make_env(native and args.viewer, native and args.rgb, args.steps, args.stop_on_success, env_id, handoff)
-    task = env.unwrapped
+    config = backend.config
+    state = backend.reset(seed)
+    policy = POLICIES[config.task][1](backend, config.steps)
+    print("Observation Space: float32", backend.get_observation().shape)
+    print(f"Action Space: [-1, 1] float32 ({config.arms*8},)")
+    print(f"{backend.name} | {config.task} | {ENV_IDS[config.task]} | seed={seed} | steps={config.steps}")
+    print("Cube:", policy.start, "Goal:", policy.goal)
     episode = Episode(output)
-    preview = None
-    try:
-        obs, info = env.reset(seed=args.seed)
-        policy = policy_class(task, args.steps)
-        robots = getattr(task.agent, "agents", [task.agent])
-        robot_names = ",".join(arm.uid for arm in robots)
-        print("Observation Space:", env.observation_space)
-        print("Action Space:", env.action_space)
-        print(f"{env_id} | {robot_names} | {task.backend.sim_backend} | seed={args.seed} "
-              f"| steps={args.steps} | stop_on_success={args.stop_on_success}")
-        print("Cube:", policy.start, "Goal:", policy.goal)
-        if dual:
-            print(f"Handoff: {handoff} | A = left, B = right")
-        if dual and args.steps < 100:
-            print("Short episode: use --steps 200 for a full two-arm transfer.")
-        if not native and (args.viewer or args.rgb):
-            from data_collection.preview import Preview
+    for step in range(config.steps + 1):
+        start = time.perf_counter()
+        phase = getattr(policy, "phase", "")
+        frame = None
+        if backend.visible:
+            frame = backend.render(phase)
+        elif config.rgb:
+            frame = backend.get_camera_data()
+        episode.state(state, frame if config.rgb else None)
+        if backend.done:
+            break
 
-            preview = Preview(task, args.viewer)
-        step = 0
-        done = False
-        show = args.viewer
-        while True:
-            start = time.perf_counter()
-            frame = None
-            if preview is not None:
-                if show or args.rgb:
-                    frame = preview.render(args.rgb, step, info, args.steps, getattr(policy, "phase", None))
-                    show = preview.visible
-            else:
-                if show:
-                    show = not task.render_human().closed
-                if args.rgb:
-                    frame = task.render_rgb_array()[0].cpu().numpy()
-            episode.state(task, robots, obs, info, frame)
-            if done:
-                break
+        action = policy(step)
+        result = backend.step(action)
+        state = result.state
+        episode.transition(action, result)
+        if step == 0 or backend.done or (step + 1) % log_every == 0:
+            log_step(step+1, config.steps, action, result, getattr(policy, "phase", ""))
+        if backend.visible:
+            time.sleep(max(0, 1 / fps - (time.perf_counter() - start)))
 
-            action = policy(step)
-            obs, reward, terminated, truncated, info = env.step(action)
-            episode.transition(action, reward, terminated, truncated)
-            step += 1
-            done = bool(terminated) or bool(truncated)
-            if step == 1 or done or step % args.log_every == 0:
-                phase = f"phase={policy.phase} " if hasattr(policy, "phase") else ""
-                print(f"step={step}/{args.steps} {phase}reward={float(reward):.4f} "
-                      f"grasped={bool(info['is_grasped'])} success={bool(info['success'])} "
-                      f"terminated={bool(terminated)} truncated={bool(truncated)}")
-                for i, arm in enumerate(robots):
-                    if len(robots) > 1:
-                        print("  left" if i == 0 else "  right", f"grasped={info['arm_grasped'][i]}")
-                    print("  action", action[8*i:8*i+8], "\n  qpos  ", arm.robot.get_qpos()[0].numpy(),
-                          "\n  qvel  ", arm.robot.get_qvel()[0].numpy())
-            if show:
-                time.sleep(max(0, 1 / args.fps - (time.perf_counter() - start)))
-
-        result = episode.save(
-            env_id=env_id, handoff=handoff, robot=robot_names, num_arms=len(robots),
-            seed=args.seed, control_mode=CONTROL,
-            control_hz=task.control_freq, obs_dim=obs.shape[-1], obs_mode="state",
-            max_episode_steps=args.steps, stop_on_success=args.stop_on_success,
-            sim_backend=task.backend.sim_backend, robot_init_qpos_noise=0.0,
-            renderer=args.renderer if args.viewer or args.rgb else "none",
-            mani_skill_version=mani_skill.__version__, sapien_version=sapien.__version__,
-        )
-        print(f"HDF5 verified: {output.resolve()}\n{result}")
-        print(f"CSV saved: {convert(output)}")
-    finally:
-        if preview is not None:
-            preview.close()
-        env.close()
+    summary = episode.save(**backend.metadata())
+    print(f"HDF5 verified: {output.resolve()}\n{summary}")
+    print(f"CSV saved: {convert(output, csv_dir)}")
+    return state.success
 
 
-def main():
+def run(args: argparse.Namespace) -> list[Path]:
+    task = resolve_task(args.env, args.task, args.handoff)
+    seed = args.seed
+    if seed is None:
+        seed = secrets.randbelow(2**31) if task == "air_handoff" else 0
+    config = Config(task, args.steps, args.stop_on_success, args.viewer, args.rgb, args.renderer,
+                    goal_xy=tuple(args.goal_xy) if args.goal_xy else None)
+    prefix = POLICIES[task][0]
+    paths = []
+    successes = 0
+    with create_backend(args.backend, config) as backend:
+        for i in range(args.episodes):
+            filename = f"{args.backend}_{prefix}_{seed+i}_{datetime.now():%Y%m%d_%H%M%S_%f}.h5"
+            output = args.output or args.output_dir / "data" / filename
+            successes += collect(backend, seed+i, output, args.output_dir / "data_csv",
+                                 args.log_every, args.fps)
+            paths.append(output)
+    print(f"Completed {len(paths)} episodes, {successes} successful")
+    return paths
+
+
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=BACKENDS, default="maniskill")
+    parser.add_argument("--episodes", type=int, default=1, help="Increment the seed for each episode")
+    parser.add_argument("--output-dir", type=Path, default=COLLECTED_DIR, help="Root for data/ and data_csv/")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--env", "--env-id", "-e", choices=ENVIRONMENTS,
                            help=f"Environment ID (default: {PLACE_ID})")
     selection.add_argument("--task", choices=TASK_ALIASES, default="pick-place",
-                           help="Legacy single-arm shortcuts")
+                           help="Task or legacy shortcut")
     selection.add_argument("--list-envs", action="store_true", help="List supported environments and exit")
     parser.add_argument("--handoff", choices=["air", "table"], help="TwoRobotPickCube-v1 only (default: air)")
+    parser.add_argument("--goal-xy", type=float, nargs=2, metavar=("X", "Y"),
+                        help="Tabletop placement target in world metres")
     parser.add_argument("--seed", type=int, help="Random for air handoffs, otherwise 0")
     parser.add_argument("--steps", type=int, default=200, help="Control steps per episode (default: 200)")
     parser.add_argument("--stop-on-success", action="store_true", help="End early when the task succeeds")
@@ -131,20 +118,30 @@ def main():
     parser.add_argument("--output", type=Path, help="New file path (default: timestamp in collected_data/data/)")
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--fps", type=int, default=10, help="Viewer frame rate limit")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.list_envs:
+        print("Backends:", ", ".join(BACKENDS))
+        print("Tasks:", ", ".join(TASK_ALIASES))
         for name in ENVIRONMENTS:
             print(name + (" (default)" if name == PLACE_ID else ""))
         parser.exit()
     if args.handoff and args.env != TWO_ROBOT_ID:
         parser.error(f"--handoff requires --env {TWO_ROBOT_ID}")
+    if args.goal_xy and (resolve_task(args.env, args.task, args.handoff) in ("table", "pick")
+                         or not np.isfinite(args.goal_xy).all()):
+        parser.error("--goal-xy requires a placement task and finite coordinates")
     if (args.seed is not None and args.seed < 0) or min(args.steps, args.log_every, args.fps) < 1:
         parser.error("Use a nonnegative seed and positive --steps, --fps and --log-every")
-    import torch
+    if args.episodes < 1 or (args.output and args.episodes != 1):
+        parser.error("Use positive --episodes and reserve --output for one episode")
+    if (args.seed or 0) + args.episodes > 2**32:
+        parser.error("Seeds must fit in an unsigned 32-bit integer")
+    return args
 
-    torch.set_num_threads(1)
+
+def main():
     np.set_printoptions(precision=4, suppress=True)
-    run(args)
+    run(parse_args())
 
 
 if __name__ == "__main__":

@@ -1,47 +1,21 @@
-"""Airborne handoff and legacy tabletop relay for two Panda arms."""
+"""Airborne handoff and tabletop relay for two Panda arms."""
 
-import gymnasium as gym
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from control_algorithm.common.policy import PickPlacePolicy, PickPolicy, smooth_progress
-
-
-class TwoRobotWrapper(gym.Wrapper):
-    """Expose left then right joint actions and contact flags on the CPU."""
-
-    def __init__(self, env):
-        super().__init__(env)
-        self.action_space = gym.spaces.utils.flatten_space(env.action_space)
-        if tuple(env.action_space.keys()) != tuple(self.unwrapped.agent.agents_dict):
-            raise ValueError("Unexpected multi-agent action order")
-
-    def _contacts(self, info):
-        if "arm_grasped" in info:
-            return info
-        task = self.unwrapped
-        held = [bool(arm.is_grasping(task.cube)[0]) for arm in task.agent.agents]
-        info["arm_grasped"] = np.array(held)
-        info["is_grasped"] = any(held)
-        return info
-
-    def reset(self, **kwargs):
-        obs, info = self.env.reset(**kwargs)
-        return obs, self._contacts(info)
-
-    def step(self, action):
-        commands = gym.spaces.utils.unflatten(self.env.action_space, action)
-        obs, reward, terminated, truncated, info = self.env.step(commands)
-        return obs, reward, terminated, truncated, self._contacts(info)
+from control_algorithm.common.policy import PickPolicy, smooth_progress
+from control_algorithm.single_arm.pick_place import PickPlacePolicy
+from simulation_backend import BaseSimulationBackend
+from simulation_backend.types import HALF_SIZE
 
 
 class AirHandoffPolicy:
     """Grip opposite edges of the cube, with both wrists tilted inward."""
 
-    def __init__(self, task, steps):
+    def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
-        self.a = PickPolicy(task, steps, agent=task.left_agent)
-        self.b = PickPolicy(task, steps, agent=task.right_agent)
+        self.a = PickPolicy(task, steps, arm=0)
+        self.b = PickPolicy(task, steps, arm=1)
         self.start, self.goal = self.a.start, self.a.goal
         self.time = 0.
         # Leave time for feedback pauses in shorter runs. Cap the wrist speed.
@@ -49,7 +23,7 @@ class AirHandoffPolicy:
         self.rate = min(2.55, 200 / duration)
         self.phase = "A: approach"
         # Align with the closest face of the randomly rotated square.
-        quat = task.cube.pose.q[0].numpy()[[1, 2, 3, 0]]
+        quat = task.get_object_state().pose[[4, 5, 6, 3]]
         yaw = Rotation.from_quat(quat).as_euler("xyz", degrees=True)[2]
         self.yaw = (yaw + 45) % 90 - 45
         # Each finger pad grips one half, leaving clearance for the other arm.
@@ -66,18 +40,18 @@ class AirHandoffPolicy:
         self.above = np.array([self.goal[0], self.goal[1] + offset, height])
         self.place = self.goal + [0., offset, offset]
 
-    def __call__(self, step):
+    def __call__(self, step: int) -> np.ndarray:
         task = self.task
         a, b = self.a, self.b
-        stage = int(task.stage[0])
-        pos_a = a.agent.tcp.pose.p[0].numpy()
-        pos_b = b.agent.tcp.pose.p[0].numpy()
-        cube = task.cube.pose.p[0].numpy()
+        stage = task.get_state().stage
+        pos_a = a.tcp[:3]
+        pos_b = b.tcp[:3]
+        cube = task.get_object_state().pose[:3]
         t = self.time + self.rate
         # Pause the motion clock at contact gates instead of opening on a timer.
         if self.time < 34 <= t and np.linalg.norm(pos_a - self.grab) > 0.004:
             t = 33
-        elif self.time < 39 <= t and not task.held[0, 0]:
+        elif self.time < 39 <= t and not task.get_robot_state(0).grasped:
             t = 38
         elif self.time < 104 <= t and (
             stage != 1 or np.linalg.norm(pos_a - self.pass_a) > 0.004
@@ -145,10 +119,10 @@ class AirHandoffPolicy:
 class TwoRobotPolicy:
     """Left places the cube at the center. Right picks it up from its measured pose."""
 
-    def __init__(self, task, steps):
+    def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
-        self.start = task.cube.pose.p[0].numpy().copy()
-        self.goal = task.goal_site.pose.p[0].numpy().copy()
+        self.start = task.get_object_state().pose[:3].copy()
+        self.goal = task.get_object_state().goal.copy()
         self.compact = steps < 140
         self.left_steps = max(1, int(steps * 0.49))
         self.clear_steps = max(1, int(steps * 0.06))
@@ -156,12 +130,12 @@ class TwoRobotPolicy:
         self.right_steps = max(1, steps - self.right_start)
         self.wait_steps = max(1, int(steps * 0.15))
         self.phase = "Left: approach"
-        center = np.array([self.start[0], 0., task.cube_half_size])
-        self.left = PickPlacePolicy(task, self.left_steps, agent=task.left_agent, goal=center)
-        self.right = PickPolicy(task, self.right_steps, agent=task.right_agent)
+        center = np.array([self.start[0], 0., HALF_SIZE])
+        self.left = PickPlacePolicy(task, self.left_steps, arm=0, goal=center)
+        self.right = PickPolicy(task, self.right_steps, arm=1)
         self.wait_pose = np.array([self.start[0], .14, .10] if self.compact else [0., .23, .19])
 
-    def __call__(self, step):
+    def __call__(self, step: int) -> np.ndarray:
         if step < self.left_steps:
             left_action = self.left(step)
             self.phase = "Left: " + self.left.phase
@@ -179,9 +153,11 @@ class TwoRobotPolicy:
             if step == self.right_start:
                 # Re-read the actual cube position after release; never teleport it.
                 duration = 50 if self.compact else self.right_steps
-                self.right = PickPolicy(self.task, duration, agent=self.task.right_agent)
+                controller = PickPlacePolicy if self.task.config.task == 'dual_arm' else PickPolicy
+                self.right = controller(self.task, duration, arm=1)
                 if self.compact:
                     self.right.grip_steps = 2
             right_action = self.right(step - self.right_start)
-            self.phase = "Right: approach" if self.right.close_step is None else "Right: lift"
+            label = "approach" if self.right.close_step is None else "lift"
+            self.phase = "Right: " + getattr(self.right, "phase", label)
         return np.concatenate((left_action, right_action))

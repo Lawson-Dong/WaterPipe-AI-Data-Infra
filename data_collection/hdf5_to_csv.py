@@ -14,31 +14,31 @@ from data_collection import CSV_DIR, DATA_DIR
 from data_collection.trajectory import verify
 
 
-def csv_path(source: Path) -> Path:
-    return CSV_DIR / f"{source.stem}.csv"
+def csv_path(source: Path, directory: Path = CSV_DIR) -> Path:
+    return directory / f"{source.stem}.csv"
 
 
 def column_names(obs_dim, arms=1):
-    prefixes = ("",) if arms == 1 else ("左臂", "右臂")
-    names = ["步数", "仿真时间(秒)"]
-    poses = ("机械臂末端", "方块") if arms == 1 else ("左臂末端", "右臂末端", "方块")
+    prefixes = ("",) if arms == 1 else ("left_arm_", "right_arm_")
+    names = ["step", "sim_time_s"]
+    poses = ("tcp", "cube") if arms == 1 else ("left_arm_tcp", "right_arm_tcp", "cube")
     for label in poses:
-        names.extend(f"{label}{axis}(米)" for axis in "XYZ")
+        names.extend(f"{label}_{axis}_m" for axis in "xyz")
         names.extend(f"{label}_{q}" for q in ("qw", "qx", "qy", "qz"))
-    names.extend(f"目标{axis}(米)" for axis in "XYZ")
+    names.extend(f"goal_{axis}_m" for axis in "xyz")
     for arm in prefixes:
-        names.extend(f"{arm}关节{i}角度(rad)" for i in range(1, 8))
-        names.extend([f"{arm}左指位置(米)", f"{arm}右指位置(米)"])
+        names.extend(f"{arm}joint_{i}_angle_rad" for i in range(1, 8))
+        names.extend([f"{arm}left_finger_position_m", f"{arm}right_finger_position_m"])
     for arm in prefixes:
-        names.extend(f"{arm}关节{i}速度(rad/s)" for i in range(1, 8))
-        names.extend([f"{arm}左指速度(m/s)", f"{arm}右指速度(m/s)"])
+        names.extend(f"{arm}joint_{i}_velocity_rad_s" for i in range(1, 8))
+        names.extend([f"{arm}left_finger_velocity_m_s", f"{arm}right_finger_velocity_m_s"])
     if arms == 2:
-        names.extend(["左臂已抓住", "右臂已抓住"])
-    names.extend(["已抓住", "任务成功"])
+        names.extend(["left_arm_grasped", "right_arm_grasped"])
+    names.extend(["is_grasped", "success"])
     for arm in prefixes:
-        names.extend(f"{arm}关节{i}动作" for i in range(1, 8))
-        names.append(f"{arm}夹爪动作")
-    names.extend(["奖励", "任务终止", "达到步数上限"])
+        names.extend(f"{arm}joint_{i}_action" for i in range(1, 8))
+        names.append(f"{arm}gripper_action")
+    names.extend(["reward", "terminated", "truncated"])
     names.extend(f"obs_{i}" for i in range(obs_dim))
     return names
 
@@ -72,9 +72,9 @@ def rows(h5):
             ]
 
 
-def convert(source: Path) -> Path:
+def convert(source: Path, directory: Path = CSV_DIR) -> Path:
     """Write a new CSV without modifying the HDF5 file or replacing an existing CSV."""
-    target = csv_path(source)
+    target = csv_path(source, directory)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise FileExistsError(target)

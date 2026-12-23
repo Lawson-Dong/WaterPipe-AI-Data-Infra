@@ -1,0 +1,107 @@
+"""MuJoCo contact physics, Panda joint servos and offscreen RGB."""
+
+import mujoco as mj
+import numpy as np
+
+from ..backend_interface import BaseSimulationBackend
+from ..types import Config, ObjectState, RobotState
+from .robots.panda import REST
+from .scenes.tabletop import build_scene, sample_scene
+
+INTEGRATION = mj.mjtState.mjSTATE_INTEGRATION
+
+
+class MuJoCoBackend(BaseSimulationBackend):
+    name = "mujoco"
+    version = mj.__version__
+    simulation_frequency = 500
+    raw_format = "MuJoCo mjSTATE_INTEGRATION"
+
+    def __init__(self, config: Config):
+        super().__init__(config)
+        if config.renderer != "opengl" or config.legacy:
+            raise ValueError("MuJoCo requires the OpenGL renderer and schema v2")
+        self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, self.simulation_frequency))
+        self.data = mj.MjData(m)
+        self.renderer = None
+        self.substeps = self.simulation_frequency // self.control_frequency
+        self.pads = [(m.geom(f"arm{i}_finger0").id, m.geom(f"arm{i}_finger1").id)
+                     for i in range(config.arms)]
+        self.table = m.geom("table").id
+        self.cube = m.geom("cube").id
+        self.raw_size = mj.mj_stateSize(m, INTEGRATION)
+
+    def _reset(self, seed: int) -> None:
+        m, d = self.model, self.data
+        mj.mj_resetData(m, d)
+        initial, self.goal = sample_scene(self.config.task, seed)
+        if self.config.goal_xy is not None:
+            self.goal[:2] = self.config.goal_xy
+        m.site("goal").pos[:] = self.goal
+        # The only initialization of the free joint. All later motion comes from mj_step.
+        d.joint("cube").qpos[:] = initial
+        d.qpos[:m.nu] = np.tile(REST, self.config.arms)
+        d.ctrl[:] = d.qpos[:m.nu]
+        mj.mj_forward(m, d)
+
+    def _advance(self, action: np.ndarray) -> None:
+        m, d = self.model, self.data
+        for i in range(self.config.arms):
+            j = 9 * i
+            command = action[8*i:8*i+8]
+            d.ctrl[j:j+7] = d.qpos[j:j+7] + .1 * command[:7]
+            # Same commanded slide range as Panda PD mimic. Physical travel is 0..40 mm.
+            d.ctrl[j+7:j+9] = .015 + .025 * float(command[7])
+        mj.mj_step(m, d, nstep=self.substeps)
+        # Update site transforms, constraints and contact forces at the new time.
+        mj.mj_forward(m, d)
+        if abs(d.time - (self.tick + 1) / self.control_frequency) > 1e-7:
+            raise RuntimeError("MuJoCo integration clock diverged")
+
+    def _contacts(self) -> set[int]:
+        """Return only cube contacts carrying a positive normal load."""
+        touching = set()
+        force = np.empty(6)
+        for idx, contact in enumerate(self.data.contact):
+            a, b = contact.geom
+            if self.cube not in (a, b):
+                continue
+            mj.mj_contactForce(self.model, self.data, idx, force)
+            if force[0] > .01:
+                touching.add(b if a == self.cube else a)
+        return touching
+
+    def _robot(self, index: int, touching: set[int]) -> RobotState:
+        m, d = self.model, self.data
+        j = 9 * index
+        site = d.site(f"arm{index}_tcp")
+        jac = np.empty((6, m.nv))
+        mj.mj_jacSite(m, d, jac[:3], jac[3:], site.id)
+        quat = np.empty(4)
+        mj.mju_mat2Quat(quat, site.xmat)
+        both = all(pad in touching for pad in self.pads[index])
+        return RobotState(d.qpos[j:j+9].copy(), d.qvel[j:j+9].copy(),
+                          np.r_[site.xpos, quat], both, jac[:, j:j+7].copy())
+
+    def _read(self):
+        d = self.data
+        contacts = self._contacts()
+        arms = tuple(self._robot(i, contacts) for i in range(self.config.arms))
+        joint = d.joint("cube")
+        still = np.linalg.norm(joint.qvel[:3]) < .01 and np.linalg.norm(joint.qvel[3:]) < .1
+        cube = ObjectState(joint.qpos.copy(), self.goal.copy(), self.table in contacts, bool(still))
+        raw = np.empty(self.raw_size)
+        mj.mj_getState(self.model, d, raw, INTEGRATION)
+        return arms, cube, raw
+
+    def _image(self) -> np.ndarray:
+        if self.renderer is None:
+            size = 768 if self.config.viewer else 256
+            self.renderer = mj.Renderer(self.model, height=size, width=size)
+        self.renderer.update_scene(self.data, camera="overview")
+        return self.renderer.render()
+
+    def _close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None

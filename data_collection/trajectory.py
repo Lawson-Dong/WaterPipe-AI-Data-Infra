@@ -3,10 +3,13 @@
 from collections import defaultdict
 from pathlib import Path
 
+import json
+
 import h5py
 import numpy as np
 
-from data_collection.validation import check_handoff
+from data_collection.validation import check_handoff, check_table_relay
+from simulation_backend.types import SimulationState, Transition
 
 
 class Episode:
@@ -16,29 +19,29 @@ class Episode:
         self.started = False
         self.samples = defaultdict(list)
 
-    def state(self, task, robots, obs, info, rgb=None):
-        self.samples["obs"].append(obs.copy())
-        # Concatenate per-arm data in action order (left, right for two robots).
-        for name, values in {
-            "qpos": [arm.robot.get_qpos() for arm in robots],
-            "qvel": [arm.robot.get_qvel() for arm in robots],
-            "tcp_pose": [arm.tcp.pose.raw_pose for arm in robots],
-            "cube_pose": [task.cube.pose.raw_pose],
-            "goal_pos": [task.goal_site.pose.p],
-        }.items():
-            self.samples[name].append(np.concatenate([value[0].cpu().numpy() for value in values]))
-        if "arm_grasped" in info:
-            self.samples["arm_grasped"].append(info["arm_grasped"].copy())
-        for key in ("success", "is_grasped"):
-            self.samples[key].append(bool(info[key]))
+    def state(self, state: SimulationState, rgb: np.ndarray | None = None) -> None:
+        for name in ("qpos", "qvel", "tcp_pose"):
+            values = np.concatenate([getattr(arm, name) for arm in state.robots])
+            self.samples[name].append(values.astype(np.float32))
+        self.samples["obs"].append(state.observation())
+        self.samples["cube_pose"].append(state.cube.pose.astype(np.float32))
+        self.samples["goal_pos"].append(state.cube.goal.astype(np.float32))
+        self.samples["raw_state"].append(state.raw_state)
+        self.samples["timestamps"].append(state.time)
+        self.samples["stage"].append(state.stage)
+        self.samples["on_table"].append(state.cube.on_table)
+        if len(state.robots) == 2:
+            self.samples["arm_grasped"].append([arm.grasped for arm in state.robots])
+        self.samples["success"].append(state.success)
+        self.samples["is_grasped"].append(state.grasped)
         if rgb is not None:
-            self.samples["rgb"].append(np.asarray(rgb).copy())
+            self.samples["rgb"].append(rgb.copy())
 
-    def transition(self, action, reward, terminated, truncated):
-        self.samples["actions"].append(action.copy())
-        self.samples["rewards"].append(float(reward))
-        self.samples["terminated"].append(bool(terminated))
-        self.samples["truncated"].append(bool(truncated))
+    def transition(self, action: np.ndarray, result: Transition) -> None:
+        self.samples["actions"].append(action.astype(np.float32))
+        self.samples["rewards"].append(result.reward)
+        self.samples["terminated"].append(result.terminated)
+        self.samples["truncated"].append(result.truncated)
         if len(self.samples["actions"]) == 32:
             self._flush()
 
@@ -85,6 +88,24 @@ def verify(path):
         }
         if arms == 2:
             widths["arm_grasped"] = arms
+        schema = int(h5.attrs.get("schema_version", 1))
+        if schema == 2:
+            required = ("backend", "backend_version", "robot_model", "task_name", "seed",
+                        "simulation_frequency", "control_frequency", "control_mode", "camera_config",
+                        "raw_state_format", "reward_mode")
+            if not all(key in h5.attrs for key in required):
+                raise ValueError("Incomplete schema v2 metadata")
+            raw = h5["raw_state"]
+            if raw.ndim != 2 or raw.shape[1] == 0:
+                raise ValueError("Missing native state")
+            widths.update(raw_state=raw.shape[1], timestamps=0, stage=0, on_table=0)
+            if widths["obs"] != (42 if arms == 1 else 66):
+                raise ValueError("Inconsistent observation width")
+            camera = json.loads(h5.attrs["camera_config"])
+            if camera["recorded"] != ("rgb" in h5):
+                raise ValueError("Camera metadata mismatch")
+        elif schema != 1:
+            raise ValueError(f"Unsupported schema {schema}")
         for key, width in widths.items():
             count = n if key in ("actions", "rewards", "terminated", "truncated") else n + 1
             shape = (count, width) if width else (count,)
@@ -92,6 +113,21 @@ def verify(path):
                 raise ValueError(f"Invalid dataset: {key}")
         if arms == 2 and not np.array_equal(h5["arm_grasped"][:].any(axis=1), h5["is_grasped"][:]):
             raise ValueError("Inconsistent per-arm grasp flags")
+        if schema == 2:
+            hz = int(h5.attrs["control_frequency"])
+            if hz <= 0 or hz != h5.attrs["control_hz"] or not (
+                    h5.attrs["simulation_frequency"] >= hz and h5.attrs["simulation_frequency"] % hz == 0):
+                raise ValueError("Invalid control clock")
+            if not np.allclose(h5["timestamps"][:], np.arange(n + 1) / hz, atol=1e-9, rtol=0):
+                raise ValueError("Timestamps out of alignment")
+            if not np.array_equal(h5["rewards"][:], h5["success"][1:]):
+                raise ValueError("Reward is not aligned with next-state success")
+            if not np.array_equal(h5["terminated"][:], h5["success"][1:] & h5.attrs["stop_on_success"]):
+                raise ValueError("Inconsistent termination")
+            for key in ("tcp_pose", "cube_pose"):
+                quats = h5[key][:].reshape(-1, 7)[:, 3:]
+                if not np.allclose(np.linalg.norm(quats, axis=1), 1., atol=1e-5):
+                    raise ValueError(f"Non-unit quaternion in {key}")
         done = h5["terminated"][:] | h5["truncated"][:]
         if done[:-1].any() or not done[-1]:
             raise ValueError("Expected exactly one final episode boundary")
@@ -106,8 +142,10 @@ def verify(path):
             frames = h5["rgb"]
             if frames.shape != (n + 1, 256, 256, 3) or frames.dtype != np.uint8:
                 raise ValueError("Invalid RGB layout")
-            if frames[0].std() < 1 or np.array_equal(frames[0], frames[-1]):
+            if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
                 raise ValueError("Empty or static RGB output")
+        if schema == 2 and h5.attrs["task_name"] == "dual_arm":
+            check_table_relay(h5)
         distance = np.linalg.norm(h5["cube_pose"][-1, :3] - h5["goal_pos"][-1])
         handoff = check_handoff(h5) if h5.attrs.get("handoff") == "air" else ""
         return (f"{n} steps | success={bool(h5['success'][-1])} | "

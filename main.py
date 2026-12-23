@@ -1,7 +1,6 @@
-"""Keep the original project-level simulation command available."""
+"""CLI entry point for WaterPipe simulation and collection."""
 
-from control_algorithm.common.environment import CONTROL, ENVIRONMENTS, make_env
-from data_collection.runner import main, run
+from data_collection.runner import main
 
 if __name__ == "__main__":
     main()

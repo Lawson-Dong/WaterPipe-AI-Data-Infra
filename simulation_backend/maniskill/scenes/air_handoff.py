@@ -8,14 +8,22 @@ from mani_skill.utils.structs.pose import Pose
 AIR_ID = "PandaAirHandoff-v1"
 
 
-@register_env(AIR_ID, max_episode_steps=200)
-class AirHandoffEnv(TwoRobotPickCube):
+@register_env("PandaDualPlace-v1", max_episode_steps=200)
+class TableGoalEnv(TwoRobotPickCube):
     def _initialize_episode(self, env_idx, options):
         super()._initialize_episode(env_idx, options)
         # Keep the seeded random XY on B's side. Only the marker changes height.
         goal = self.goal_site.pose.p[env_idx].clone()
         goal[:, 2] = self.cube_half_size
         self.goal_site.set_pose(Pose.create_from_pq(goal))
+
+
+@register_env(AIR_ID, max_episode_steps=200)
+class AirHandoffEnv(TableGoalEnv):
+    """Retain the original native reward and termination for v1 replay."""
+
+    def _initialize_episode(self, env_idx, options):
+        super()._initialize_episode(env_idx, options)
         if not hasattr(self, "stage"):
             self.stage = torch.zeros_like(self.elapsed_steps)
             self.both_since = torch.zeros_like(self.elapsed_steps)

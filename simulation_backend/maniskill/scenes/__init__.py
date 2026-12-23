@@ -1,0 +1,1 @@
+"""ManiSkill task registrations."""

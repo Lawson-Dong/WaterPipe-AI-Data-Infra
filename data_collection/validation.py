@@ -1,4 +1,4 @@
-"""Verify airborne handoffs without loading the simulator."""
+"""Verify physical transfers without loading the simulator."""
 
 import numpy as np
 
@@ -30,3 +30,26 @@ def check_handoff(h5):
         return " | no shared grasp"
     return (f" | shared grip: {len(shared)} frames, "
             f"mean cube center height={cube[shared, 2].mean() * 100:.1f} cm")
+
+
+def check_table_relay(h5) -> None:
+    """Require supported release at the center, a second lift and a supported landing."""
+    success = h5["success"][:]
+    if not success.any():
+        return
+    left, right = h5["arm_grasped"][:].T
+    cube = h5["cube_pose"][:, :3]
+    high = cube[:, 2] >= 0.08 - 1e-6
+    near = np.linalg.norm(cube - h5["goal_pos"][:], axis=1) <= 0.025
+    supported = h5["on_table"][:] & (np.abs(cube[:, 2] - .02) < .002)
+    released = supported & ~left & ~right
+    if not (near & released)[success].all():
+        raise ValueError("Expected supported, released cube on target")
+    start = 0
+    end = int(np.flatnonzero(success)[0])
+    for condition in (left & high, released & (np.abs(cube[:, 1]) < .04),
+                      right & high, right & supported & near):
+        frames = np.flatnonzero(condition[start:end])
+        if not len(frames):
+            raise ValueError("Missing tabletop relay contact or lift")
+        start += int(frames[0]) + 1

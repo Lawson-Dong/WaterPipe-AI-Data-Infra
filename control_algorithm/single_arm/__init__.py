@@ -1,4 +1,6 @@
-"""Single-arm task identifiers. Loading the simulator is optional for CLI help."""
+"""Single-arm tasks."""
 
-ENV_ID = "PickCube-v1"
-PLACE_ID = "PandaPickPlace-v1"
+from simulation_backend.types import ENV_IDS
+
+ENV_ID = ENV_IDS["pick"]
+PLACE_ID = ENV_IDS["pick_place"]
