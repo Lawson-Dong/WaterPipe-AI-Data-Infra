@@ -2,6 +2,8 @@
 
 import cv2
 
+from configs.camera import PREVIEW_SIZE
+
 
 class Window:
     def __init__(self, title: str):
@@ -16,6 +18,14 @@ class Window:
             state = "Success" if info.success else phase or ("Grasped" if info.grasped else "Approach")
             # Keep the status overlay out of the recorded training frames.
             display = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+            height, width = display.shape[:2]
+            if (width, height) != PREVIEW_SIZE:
+                w, h = PREVIEW_SIZE
+                scale = min(w / width, h / height)
+                x, y = max(1, round(width * scale)), max(1, round(height * scale))
+                left, top = (w - x) // 2, (h - y) // 2
+                display = cv2.copyMakeBorder(cv2.resize(display, (x, y)), top, h-y-top,
+                                             left, w-x-left, cv2.BORDER_CONSTANT)
             cv2.putText(display, f"Step {step}/{total_steps}   {state}", (22, 38),
                         cv2.FONT_HERSHEY_SIMPLEX, .7, (252, 250, 248), 1, cv2.LINE_AA)
             cv2.imshow(self.window, display)

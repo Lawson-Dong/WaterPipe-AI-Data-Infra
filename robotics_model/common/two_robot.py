@@ -6,14 +6,16 @@ from scipy.spatial.transform import Rotation
 from .policy import PickPolicy, smooth_progress
 from .pick_place import PickPlacePolicy, landing_target
 from simulation_backend import BaseSimulationBackend
-from simulation_backend.types import HALF_SIZE
+from configs import robots as motion
+from configs.robots import franka_panda as defaults
+from configs.object import HALF_SIZE
 
 
 class AirHandoffPolicy:
     """Grip opposite edges of the cube, with both wrists tilted inward."""
 
-    wait_y = .085
-    clear_y = .16
+    wait_y = defaults.WAIT_Y_M
+    clear_y = defaults.CLEAR_Y_M
 
     def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
@@ -22,14 +24,15 @@ class AirHandoffPolicy:
         self.start, self.goal = self.a.start, self.a.goal
         self.time = 0.
         # Leave time for feedback pauses in shorter runs. Cap the wrist speed.
-        duration = max(1, steps - 0.22 * max(0, 200 - steps))
-        self.rate = min(2.55, 200 / duration)
+        reference = motion.HANDOFF_REFERENCE_TICKS
+        duration = max(1, steps - 0.22 * max(0, reference - steps))
+        self.rate = min(motion.HANDOFF_MAX_RATE, reference / duration)
         self.phase = "A: approach"
         # Align with the closest face of the randomly rotated square.
         self.yaw = np.rad2deg(self.a.yaw)
         # Each finger pad grips one half, leaving clearance for the other arm.
         offset = task.spec.handoff_offset
-        height = 0.145 if steps < 160 else task.spec.handoff_height
+        height = motion.SHORT_HANDOFF_HEIGHT_M if steps < motion.SHORT_HANDOFF_STEPS else task.spec.handoff_height
         self.grab = self.start + Rotation.from_euler("z", self.yaw, degrees=True).apply(
             [0, -offset, offset]
         )
@@ -59,13 +62,13 @@ class AirHandoffPolicy:
         cube = task.get_object_state().pose[:3]
         t = self.time + self.rate
         # Pause the motion clock at contact gates instead of opening on a timer.
-        if self.time < 34 <= t and np.linalg.norm(pos_a - self.grab) > 0.004:
+        if self.time < 34 <= t and np.linalg.norm(pos_a - self.grab) > motion.HANDOFF_DISTANCE_M:
             t = 33
         elif self.time < 39 <= t and not task.get_robot_state(0).grasped:
             t = 38
         elif self.time < 104 <= t and (
-            stage != 1 or np.linalg.norm(pos_a - self.pass_a) > 0.004
-            or np.linalg.norm(pos_b - self.pass_b) > 0.004
+            stage != 1 or np.linalg.norm(pos_a - self.pass_a) > motion.HANDOFF_DISTANCE_M
+            or np.linalg.norm(pos_b - self.pass_b) > motion.HANDOFF_DISTANCE_M
         ):
             t = 103
         elif self.time < 111 <= t and stage != 2:
@@ -134,13 +137,13 @@ class TwoRobotPolicy:
 
     pick = PickPolicy
     place = PickPlacePolicy
-    parking_y = .23
+    parking_y = defaults.PARKING_Y_M
 
     def __init__(self, task: BaseSimulationBackend, steps: int):
         self.task = task
         self.start = task.get_object_state().pose[:3].copy()
         self.goal = task.get_object_state().goal.copy()
-        self.compact = steps < 140
+        self.compact = steps < motion.RELAY_COMPACT_STEPS
         self.left_steps = max(1, int(steps * 0.49))
         self.clear_steps = max(1, int(steps * 0.06))
         self.right_start = self.left_steps + (0 if self.compact else self.clear_steps)
@@ -150,7 +153,8 @@ class TwoRobotPolicy:
         center = np.array([self.start[0], 0., HALF_SIZE])
         self.left = self.place(task, self.left_steps, arm=0, goal=center)
         self.right = self.pick(task, self.right_steps, arm=1)
-        self.wait_pose = np.array([self.start[0], .14, .10] if self.compact else [0., self.parking_y, .19])
+        self.wait_pose = np.array([self.start[0], .14, .10] if self.compact else
+                                  [0., self.parking_y, motion.RELAY_WAIT_HEIGHT_M])
 
     def __call__(self, step: int) -> np.ndarray:
         if step < self.left_steps:
@@ -159,7 +163,7 @@ class TwoRobotPolicy:
         else:
             # Move away from the shared workspace before the right gripper descends.
             u = smooth_progress((step - self.left_steps + 1) / self.clear_steps)
-            target = (1 - u) * self.left.above_goal + u * np.array([0., -self.parking_y, .185])
+            target = (1 - u) * self.left.above_goal + u * np.array([0., -self.parking_y, motion.RELAY_RETREAT_HEIGHT_M])
             left_action = self.left.track(target, 1)
             self.phase = "Clear center"
 
@@ -169,7 +173,7 @@ class TwoRobotPolicy:
         else:
             if step == self.right_start:
                 # Re-read the actual cube position after release; never teleport it.
-                duration = 50 if self.compact else self.right_steps
+                duration = motion.SHORT_PICK_STEPS if self.compact else self.right_steps
                 controller = self.place if self.task.config.task_spec.requires_release else self.pick
                 self.right = controller(self.task, duration, arm=1)
                 if self.compact:

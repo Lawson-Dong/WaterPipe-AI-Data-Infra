@@ -3,6 +3,8 @@
 import mujoco as mj
 import numpy as np
 
+from configs import backend as physics
+from configs.camera import render_size
 from simulation_backend.backend_interface import BaseSimulationBackend
 from simulation_backend.types import Config, ObjectState, RobotState
 
@@ -14,14 +16,16 @@ INTEGRATION = mj.mjtState.mjSTATE_INTEGRATION
 class MuJoCoBackend(BaseSimulationBackend):
     name = "mujoco"
     version = mj.__version__
-    simulation_frequency = 500
+    simulation_frequency = physics.MUJOCO_CLOCK.simulation_hz
     raw_format = "MuJoCo mjSTATE_INTEGRATION"
 
     def __init__(self, config: Config):
         super().__init__(config)
         if config.renderer != "opengl" or config.schema == 1 or config.legacy:
             raise ValueError("MuJoCo requires the OpenGL renderer and schema v2 or newer")
-        self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, self.simulation_frequency, self.spec))
+        clock = config.clock or physics.MUJOCO_CLOCK
+        self.simulation_frequency, self.control_frequency = clock.simulation_hz, clock.control_hz
+        self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, clock.simulation_hz, self.spec))
         self.data = mj.MjData(m)
         self.renderer = None
         self.substeps = self.simulation_frequency // self.control_frequency
@@ -70,7 +74,7 @@ class MuJoCoBackend(BaseSimulationBackend):
             if self.cube not in (a, b):
                 continue
             mj.mj_contactForce(self.model, self.data, idx, force)
-            if force[0] > .01:
+            if force[0] > physics.MJ_CONTACT_FORCE_N:
                 touching.add(b if a == self.cube else a)
         return touching
 
@@ -91,7 +95,8 @@ class MuJoCoBackend(BaseSimulationBackend):
         contacts = self._contacts()
         arms = tuple(self._robot(i, contacts) for i in range(self.config.arms))
         joint = d.joint("cube")
-        still = np.linalg.norm(joint.qvel[:3]) < .01 and np.linalg.norm(joint.qvel[3:]) < .1
+        still = (np.linalg.norm(joint.qvel[:3]) < physics.STILL_LINEAR_M_S
+                 and np.linalg.norm(joint.qvel[3:]) < physics.STILL_ANGULAR_RAD_S)
         cube = ObjectState(joint.qpos.copy(), self.goal.copy(), self.table in contacts, bool(still))
         raw = np.empty(self.raw_size)
         mj.mj_getState(self.model, d, raw, INTEGRATION)
@@ -99,8 +104,8 @@ class MuJoCoBackend(BaseSimulationBackend):
 
     def _image(self) -> np.ndarray:
         if self.renderer is None:
-            size = 768 if self.config.viewer else 256
-            self.renderer = mj.Renderer(self.model, height=size, width=size)
+            width, height = render_size(self.config.viewer, self.config.rgb)
+            self.renderer = mj.Renderer(self.model, height=height, width=width)
         self.renderer.update_scene(self.data, camera="overview")
         return self.renderer.render()
 

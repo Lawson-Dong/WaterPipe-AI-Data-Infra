@@ -6,7 +6,7 @@ import numpy as np
 
 from tasks.task_interface import BaseTask, TaskAssessment, TaskFrame
 
-from . import CLEARANCE_M, HALF_SIZE, OPEN_MARGIN_M, STAGE_TOLERANCE_M
+from . import CLEARANCE_M, HALF_SIZE, OPEN_MARGIN_M
 
 
 def _frames(task: BaseTask, data: Mapping[str, np.ndarray]) -> Iterator[TaskFrame]:
@@ -23,6 +23,7 @@ def _frames(task: BaseTask, data: Mapping[str, np.ndarray]) -> Iterator[TaskFram
             data["cube_pose"][i, :3], data["goal_pos"][i], tuple(grips[i]),
             tuple(speeds[i]), openings[i], heights[i], data["on_table"][i],
             data["cube_stationary"][i] if "cube_stationary" in data else None,
+            task.stage_tolerance_m,
         )
 
 
@@ -30,7 +31,7 @@ def _check_native(task: BaseTask, data: Mapping[str, np.ndarray]) -> None:
     # v1 used native Gym rewards and success. Support and object speed were not recorded.
     claimed = data["success"].astype(bool)
     errors = np.linalg.norm(data["cube_pose"][:, :3] - data["goal_pos"], axis=1)
-    if (errors[claimed] > STAGE_TOLERANCE_M).any():
+    if (errors[claimed] > task.stage_tolerance_m).any():
         raise ValueError("Native success outside the historical goal radius")
     if task.spec.requires_release and claimed.any():
         fingers = data["qpos"][claimed].reshape(-1, task.spec.num_arms, task.robot.state_dim)

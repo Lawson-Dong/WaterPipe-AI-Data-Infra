@@ -1,7 +1,5 @@
-"""Default output paths for recorded episodes and exported tables."""
+"""Compatibility exports for recorded episodes and exported tables."""
 
-from pathlib import Path
+from configs.paths import COLLECTED_DIR, CSV_DIR, DATA_DIR
 
-COLLECTED_DIR = Path(__file__).resolve().parents[1] / "collected_data"
-DATA_DIR = COLLECTED_DIR / "data"
-CSV_DIR = COLLECTED_DIR / "data_csv"
+__all__ = ["COLLECTED_DIR", "CSV_DIR", "DATA_DIR"]

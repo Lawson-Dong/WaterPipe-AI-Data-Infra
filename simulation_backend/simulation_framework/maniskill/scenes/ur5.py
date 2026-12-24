@@ -7,16 +7,19 @@ from mani_skill.agents.base_agent import BaseAgent
 from mani_skill.agents.controllers import PDJointPosControllerConfig, PDJointPosMimicControllerConfig
 from mani_skill.agents.registration import register_agent
 from mani_skill.envs.sapien_env import BaseEnv
-from mani_skill.utils.building import actors
 from mani_skill.utils.registration import register_env
 from mani_skill.utils.structs.pose import Pose
 from mani_skill.utils.structs.types import SimConfig
 
+from configs.backend import CONTROL, MANISKILL_CLOCK, MS_UR5_SCENE_STEPS
+from configs.object import HALF_SIZE
+from configs.paths import MODEL_CACHE
+from configs.robots import FINGER_FORCE_N, ur5 as cfg
+from configs.task import STAGE_TOLERANCE_M
 from robotics_model.ur5.assets.geometry import FINGERS
 from robotics_model.ur5.assets.urdf import urdf_path
 from robotics_model.ur5.robot_config import SPEC, TORQUE
-from simulation_backend.paths import CACHE
-from simulation_backend.types import HALF_SIZE, GOAL_MARKER_RADIUS
+from .tabletop import build_objects
 from tasks import sample_scene
 
 SCENE_ID = "WaterPipeUR5-v1"
@@ -25,11 +28,13 @@ SCENE_ID = "WaterPipeUR5-v1"
 @register_agent()
 class UR5Agent(BaseAgent):
     uid = "waterpipe_ur5"
-    urdf_path = urdf_path(CACHE / "models")
+    urdf_path = urdf_path(MODEL_CACHE)
     disable_self_collisions = True
     urdf_config = dict(
-        _materials=dict(rubber=dict(static_friction=2., dynamic_friction=2., restitution=0.)),
-        link={name: dict(material="rubber", patch_radius=.1, min_patch_radius=.1)
+        _materials=dict(rubber=dict(static_friction=cfg.MS_PAD_FRICTION,
+                                    dynamic_friction=cfg.MS_PAD_FRICTION, restitution=0.)),
+        link={name: dict(material="rubber", patch_radius=cfg.MS_PATCH_RADIUS_M,
+                         min_patch_radius=cfg.MS_PATCH_RADIUS_M)
               for name in FINGERS},
     )
 
@@ -37,14 +42,14 @@ class UR5Agent(BaseAgent):
     def _controller_configs(self):
         arm = PDJointPosControllerConfig(
             list(SPEC.arm_joints), lower=-SPEC.delta_limit, upper=SPEC.delta_limit,
-            stiffness=1300., damping=100., force_limit=list(TORQUE), use_delta=True,
+            stiffness=cfg.MS_ARM_KP, damping=cfg.MS_ARM_KV, force_limit=list(TORQUE), use_delta=True,
         )
         fingers = PDJointPosMimicControllerConfig(
             list(SPEC.fingers), lower=SPEC.closed_target, upper=SPEC.open_slide,
-            stiffness=1000., damping=100., force_limit=30.,
+            stiffness=cfg.MS_FINGER_KP, damping=cfg.MS_FINGER_KV, force_limit=float(FINGER_FORCE_N),
             mimic={SPEC.fingers[1]: {"joint": SPEC.fingers[0]}},
         )
-        return dict(pd_joint_delta_pos=dict(arm=arm, gripper=fingers))
+        return {CONTROL: dict(arm=arm, gripper=fingers)}
 
     def _after_init(self):
         links = {link.name: link for link in self.robot.get_links()}
@@ -52,10 +57,10 @@ class UR5Agent(BaseAgent):
         self.finger1_link, self.finger2_link = [links[name] for name in FINGERS]
 
 
-@register_env(SCENE_ID, max_episode_steps=500)
+@register_env(SCENE_ID, max_episode_steps=MS_UR5_SCENE_STEPS)
 class UR5Tabletop(BaseEnv):
     cube_half_size = HALF_SIZE
-    goal_thresh = GOAL_MARKER_RADIUS
+    goal_thresh = STAGE_TOLERANCE_M
 
     def __init__(self, *args, task_name, arm_count, **kwargs):
         self.task_name = task_name
@@ -65,7 +70,7 @@ class UR5Tabletop(BaseEnv):
 
     @property
     def _default_sim_config(self):
-        return SimConfig(sim_freq=100, control_freq=20)
+        return SimConfig(sim_freq=MANISKILL_CLOCK.simulation_hz, control_freq=MANISKILL_CLOCK.control_hz)
 
     def _load_agent(self, options):
         self.bases = []
@@ -80,12 +85,7 @@ class UR5Tabletop(BaseEnv):
         builder.add_box_visual(half_size=[1.2, 1.21, .025], material=[.5, .6, .7])
         builder.initial_pose = sapien.Pose([-.12, 0, -.025])
         self.table = builder.build_kinematic(name="table")
-        self.cube = actors.build_cube(self.scene, half_size=HALF_SIZE, color=[1, 0, 0, 1],
-                                      name="cube", initial_pose=sapien.Pose([0, 0, HALF_SIZE]))
-        self.goal_site = actors.build_sphere(
-            self.scene, radius=self.goal_thresh, color=[0, 1, 0, 1], name="goal_site",
-            body_type="kinematic", add_collision=False, initial_pose=sapien.Pose())
-        self._hidden_objects.append(self.goal_site)
+        build_objects(self)
 
     def _initialize_episode(self, env_idx, options):
         agents = getattr(self.agent, "agents", [self.agent])

@@ -8,12 +8,14 @@ import json
 import h5py
 import numpy as np
 
-from configs.camera import RGB_SHAPE
+from configs import dataset as settings
+from configs.sensors import TIMESTAMP_ATOL_S
+from data_collection.metadata import recorded_config, recorded_rgb_shape
 from data_collection.sensors import SensorFrame
 from data_collection.validation import validate_task
-from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
+from robotics_model.common.registry import ROBOTS
 from simulation_backend.types import SimulationState, Transition
-from tasks import FINAL_PLACEMENT_TOLERANCE_M, TaskAssessment
+from tasks import TaskAssessment
 
 
 class Episode:
@@ -42,7 +44,8 @@ class Episode:
         self.samples["rewards"].append(result.reward)
         self.samples["terminated"].append(result.terminated)
         self.samples["truncated"].append(result.truncated)
-        if len(self.samples["actions"]) >= (32 if "rgb" in self.samples else 1024):
+        limit = settings.RGB_BUFFER_ACTIONS if "rgb" in self.samples else settings.STATE_BUFFER_ACTIONS
+        if len(self.samples["actions"]) >= limit:
             self._flush()
 
     def _flush(self, **metadata):
@@ -53,7 +56,10 @@ class Episode:
             for name, values in self.samples.items():
                 data = np.asarray(values, dtype=np.float32 if name == "rewards" else None)
                 if name not in h5:
-                    options = dict(chunks=(1, *data.shape[1:]), compression="lzf") if name == "rgb" else {}
+                    options = {}
+                    if name == "rgb":
+                        options.update(chunks=(settings.RGB_CHUNK_FRAMES, *data.shape[1:]),
+                                       compression=settings.RGB_COMPRESSION)
                     h5.create_dataset(name, data=data, maxshape=(None, *data.shape[1:]), **options)
                 else:
                     dataset = h5[name]
@@ -83,11 +89,13 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
         n = len(h5["actions"])
         if n == 0:
             raise ValueError("Empty episode")
-        arms = int(h5.attrs.get("num_arms", 1))
-        if arms not in (1, 2):
-            raise ValueError(f"Unsupported arm count: {arms}")
-        schema = int(h5.attrs.get("schema_version", 1))
-        spec = ROBOTS[h5.attrs["robot_id"] if schema >= 3 else DEFAULT_ROBOT]
+        config = recorded_config(h5.attrs)
+        arms, schema = config.arms, config.schema
+        spec = ROBOTS[config.robot_id]
+        rgb_shape = recorded_rgb_shape(h5)
+        if (schema < 3 and ("cube_stationary" in h5 or "placement_tolerance" in h5.attrs)
+                or schema == 1 and "raw_state" in h5):
+            raise ValueError("Inconsistent schema_version")
         widths = {
             "obs": h5.attrs["obs_dim"], "qpos": spec.state_dim * arms, "qvel": spec.state_dim * arms, "tcp_pose": 7 * arms,
             "cube_pose": 7, "goal_pos": 3, "is_grasped": 0, "success": 0,
@@ -99,8 +107,7 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
             widths["cube_stationary"] = 0
             expected = dict(robot_model=spec.model, joint_names=json.dumps(spec.joint_names),
                             arm_dof=spec.dof, action_dim=spec.action_dim*arms,
-                            observation_dim=spec.observation_dim(arms), gripper_type=spec.gripper_type,
-                            placement_tolerance=FINAL_PLACEMENT_TOLERANCE_M)
+                            observation_dim=spec.observation_dim(arms), gripper_type=spec.gripper_type)
             for key, value in expected.items():
                 if h5.attrs.get(key) != value:
                     raise ValueError(f"Invalid v3 metadata: {key}")
@@ -116,9 +123,6 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
             widths.update(raw_state=raw.shape[1], timestamps=0, stage=0, on_table=0)
             if widths["obs"] != spec.observation_dim(arms):
                 raise ValueError("Inconsistent observation width")
-            camera = json.loads(h5.attrs["camera_config"])
-            if camera["recorded"] != ("rgb" in h5):
-                raise ValueError("Camera metadata mismatch")
         elif schema != 1:
             raise ValueError(f"Unsupported schema {schema}")
         for key, width in widths.items():
@@ -129,11 +133,11 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
         if arms == 2 and not np.array_equal(h5["arm_grasped"][:].any(axis=1), h5["is_grasped"][:]):
             raise ValueError("Inconsistent per-arm grasp flags")
         if schema in (2, 3):
-            hz = int(h5.attrs["control_frequency"])
-            if hz <= 0 or hz != h5.attrs["control_hz"] or not (
-                    h5.attrs["simulation_frequency"] >= hz and h5.attrs["simulation_frequency"] % hz == 0):
-                raise ValueError("Invalid control clock")
-            if not np.allclose(h5["timestamps"][:], np.arange(n + 1) / hz, atol=1e-9, rtol=0):
+            hz = config.clock.control_hz
+            if config.goal_xy is not None and not np.allclose(
+                    h5["goal_pos"][:, :2], config.goal_xy, rtol=1e-7, atol=1e-9):
+                raise ValueError("Inconsistent goal_override")
+            if not np.allclose(h5["timestamps"][:], np.arange(n + 1) / hz, atol=TIMESTAMP_ATOL_S, rtol=0):
                 raise ValueError("Timestamps out of alignment")
             if not np.array_equal(h5["rewards"][:], h5["success"][1:]):
                 raise ValueError("Reward is not aligned with next-state success")
@@ -146,21 +150,22 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
         done = h5["terminated"][:] | h5["truncated"][:]
         if done[:-1].any() or not done[-1]:
             raise ValueError("Expected exactly one final episode boundary")
-        limit = int(h5.attrs.get("max_episode_steps", 50))
+        limit = config.steps
         if n > limit or bool(h5["truncated"][-1]) != (n == limit):
             raise ValueError("Time limit does not match the recording")
-        if not h5.attrs.get("stop_on_success", True) and (n != limit or h5["terminated"][-1]):
+        if not config.stop_on_success and (n != limit or h5["terminated"][-1]):
             raise ValueError("Expected a fixed-length episode")
         if np.abs(h5["actions"][:]).max() > 1:
             raise ValueError("Action outside normalized bounds")
         if "rgb" in h5:
             frames = h5["rgb"]
-            if frames.shape != (n + 1, *RGB_SHAPE) or frames.dtype != np.uint8:
+            if frames.shape != (n + 1, *rgb_shape) or frames.dtype != np.uint8:
                 raise ValueError("Invalid RGB layout")
             if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
                 raise ValueError("Empty or static RGB output")
         result = validate_task(h5, spec)
-        if schema == 3 and abs(float(h5.attrs["final_position_error"]) - result.error_m) > 1e-12:
+        if schema == 3 and not np.isclose(h5.attrs["final_position_error"], result.error_m,
+                                          rtol=0., atol=1e-12):
             raise ValueError("Incorrect final_position_error")
         summary = (f"{n} steps | success={result.success} | "
                    f"ever_grasped={bool(h5['is_grasped'][:].any())} | "

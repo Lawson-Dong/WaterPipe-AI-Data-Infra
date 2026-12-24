@@ -12,6 +12,7 @@ import unittest
 import h5py
 import numpy as np
 
+from configs.paths import CACHE
 from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
 from tasks import list_tasks, resolve_task, sample_scene
 from data_collection import DATA_DIR
@@ -20,8 +21,6 @@ from data_collection.runner import collect, parse_args, run
 from data_collection.trajectory import verify
 from simulation_backend import Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
-
-CACHE = Path(__file__).resolve().parents[1] / ".cache"
 
 
 class BackendTests(unittest.TestCase):

@@ -1,14 +1,14 @@
 # 任务模块与迁移记录
 
-在 [README 的架构图](../README.md#four-core-modules) 查看模块关系。启动命令、参数和新增任务、型号、后端的操作步骤也见 [README](../README.md)。[完整源文件树](#完整源文件树)列在文末。
+在 [README 的架构图](../README.md#four-core-modules) 查看模块关系。启动命令、参数和新增任务、型号、后端的操作步骤也见 [README](../README.md)。[完整源文件树](#完整源文件树)列在文末。可调参数及使用示例见 [配置管理](CONFIGS.md)。
 
 ## 从命令到轨迹
 
 1. [runner.py](../data_collection/runner.py) 调用 [task_factory.py](../tasks/task_factory.py) 解析任务 ID，再读取规格、默认种子规则和文件名前缀。工厂只保存任务类。`register_task` 拒绝重复 ID、别名和冲突的旧环境选择方式。
-2. `Config` 从规格读取臂数并检查机器人、夹爪和自定义目标。`create_backend` 加载指定后端并检查场景和渲染支持。`policy_for` 按型号和臂数查找控制策略，缺少策略时在重置与采集之前报错。
-3. 每次 `reset` 调用 `create_task` 获取新实例。MuJoCo 用回合种子采样，ManiSkill UR5 用框架的回合种子采样，ManiSkill Panda 保留 Gym 场景初始化。`--goal-xy` 只在初始化时设置目标。`env.progress.goal` 保存当前回合实际目标的副本。
+2. [Config](../configs/runtime.py) 从规格读取臂数并检查机器人、夹爪和自定义目标。`create_backend` 加载指定后端并检查场景和渲染支持。`policy_for` 按型号和臂数查找控制策略，缺少策略时在重置与采集之前报错。
+3. 每次 `reset` 调用 `create_task` 获取新实例。MuJoCo 用回合种子采样，ManiSkill UR5 用框架的回合种子采样，ManiSkill Panda 场景沿用原生 Torch 采样顺序。各场景从 [object.py](../configs/object.py) 和 [task.py](../configs/task.py) 读取几何与采样范围。`--goal-xy` 只在初始化时设置目标。`env.progress.goal` 保存当前回合实际目标的副本。
 4. `BaseSimulationBackend._snapshot` 在初态与每次有效步进后各运行一次。`BaseTask.evaluate` 将手臂和物体状态整理成 `TaskFrame`，`update` 调用具体任务的 `_advance`。一次 200 步轨迹共有 201 次在线判定。日志、图像、控制器读取状态均不推进计数。
-5. `SimulationState.stage` 是已经观测到的进度。策略的 `phase` 为当前要执行的动作。比如空中交接时，控制器可以在接近方块时开始闭爪，只有接触检测确认两臂在规定高度连续共同夹持两帧，任务才能进入阶段 2。撤离动作完成仍须检查方块是否稳定。
+5. `SimulationState.stage` 是已经观测到的进度。策略的 `phase` 为当前要执行的动作。比如空中交接时，控制器可以在接近方块时开始闭爪，只有接触检测确认两臂在规定高度连续共同夹持达到 `SHARED_FRAMES`（默认两帧），任务才能进入阶段 2。撤离动作完成仍须检查方块是否稳定。
 6. `success` 表示当前状态满足任务，`failed` 表示到达步数上限仍未完成。`metrics()` 还给出阶段、三维误差和共同夹持计数。`--stop-on-success` 决定是否提前终止。v2/v3 的奖励对应动作之后的成功标记，截断仍由步数上限决定。
 7. [SensorManager](../data_collection/sensors.py) 复用初态和每次步进后的状态，按仿真时钟同步机器人、物体和可选 RGB 数据。它不调用任务判定。`Episode.record` 将同一帧的观察、原生状态和任务结果放入缓存，`Episode.transition` 单独记录动作与结果。详见 [README 的传感器管理说明](../README.md#sensor-management)。
 8. 写入后，`inspect_episode` 校验结构和对齐，再调用 `validate_task`。`BaseTask.validate_trajectory` 使用独立实例读取物理证据，避免影响在线任务。`TaskAssessment` 保存结果、米制误差、失败原因和交接信息。`assess` 与 `verify` 共用验证过程，离线检查不需要加载仿真 SDK。
@@ -19,7 +19,7 @@
 | --- | --- |
 | `simulation_backend/tasks.py` | 仅兼容原 `TaskProgress` 的构造、计数器和 `evaluate`。阶段、完成及失败判定在 [task_interface.py](../tasks/task_interface.py) 和各任务类 |
 | `simulation_backend/sampling.py` | 仅转发 `sample_scene`。程序化采样迁入 [common/sampling.py](../tasks/common/sampling.py)，按原次序取起点、目标、旋转和可选高度 |
-| `simulation_backend/types.py` | 保留物理状态、动作、渲染半径和配置。`TASKS`、`PLACEMENT_TASKS`、`ENV_IDS` 来自 [tasks](../tasks/__init__.py)。任务容差和公共门槛见 [common](../tasks/common/__init__.py) |
+| `simulation_backend/types.py` | 保留物理状态和动作结果，兼容导出 `Config`、控制模式、方块和目标球半径参数。`TASKS`、`PLACEMENT_TASKS`、`ENV_IDS` 来自 [tasks](../tasks/__init__.py)。任务门槛和正式放置精度分别来自 [task.py](../configs/task.py) 与 [acceptance.py](../configs/acceptance.py) |
 | `simulation_backend/backend_interface.py` | 管理时钟、状态缓存、动作、奖励、终止和资源。将状态交给任务实例计算进度 |
 | 两个后端的 `adapter.py` 与 `scenes/` | 加载模型、构建场景与接触检测。保留 ManiSkill 注册、原生兼容回放和 MuJoCo 目标标记校验 |
 | `robotics_model/common/environment.py` | 保留原接口，别名、前缀、环境选择和缺失历史字段的解析迁入工厂。兼容常量是内置任务的快照，运行时查询用 `list_tasks` 等函数 |
@@ -35,16 +35,18 @@
 | [tasks/__init__.py](../tasks/__init__.py) | 对外导出工厂、接口和兼容常量 |
 | [task_interface.py](../tasks/task_interface.py) | 定义不可变 `TaskSpec`、单帧证据 `TaskFrame`、验证结果 `TaskAssessment` 和每个回合独立的 `BaseTask` |
 | [task_factory.py](../tasks/task_factory.py) | 唯一的类注册表，负责注册、列举、解析、读规格、创建和采样分派 |
-| [common/](../tasks/common/) | 共用场景尺寸、验收常量、采样和逐帧复核 |
+| [common/](../tasks/common/) | 兼容导出配置常量，执行采样和逐帧复核 |
 | [single_arm/](../tasks/single_arm/) | [pick](../tasks/single_arm/pick/__init__.py) 保持抓取，[pick_place](../tasks/single_arm/pick_place/__init__.py) 要求先持物抬升、再稳定放下 |
 | [dual_arm/__init__.py](../tasks/dual_arm/__init__.py) | 仅共享桌面接力的中途阶段 |
 | [dual_arm/tabletop_relay](../tasks/dual_arm/tabletop_relay/__init__.py) | 对外仍叫 `dual_arm`。B 必须重新抬起，随后在目标处触桌、放下并撤离 |
 | [dual_arm/table](../tasks/dual_arm/table/__init__.py) | 对外叫 `table`。v3 要有桌面接力，B 最后保持夹持。v1/v2 兼容历史保持条件 |
 | [dual_arm/air_handoff](../tasks/dual_arm/air_handoff/__init__.py) | A 独立举起、持续共同夹持、B 接管、落桌、释放。检查中途丢失和交接次序 |
 
-[控制器](../robotics_model/common/)保留了 `policy.py` 的轨迹跟踪与逆运动学、`pick_place.py` 的单臂规划和 `two_robot.py` 的接力及空中交接控制。`spec.py` 保留结构、限位和动作参数。Panda 和 UR5 的专属调参、资产与 `control_algorithm/` 中的 `POLICIES` 仍各自独立。任务包运行时只依赖 Python 标准库和 NumPy，通过类型注解描述机器人和物理状态。修改判定规则不需要修改逆运动学。
+[控制器](../robotics_model/common/)保留了 `policy.py` 的轨迹跟踪与逆运动学、`pick_place.py` 的单臂规划和 `two_robot.py` 的接力及空中交接控制。`spec.py` 定义机器人规格。两个 `robot_config.py` 从 [configs/robots/](../configs/robots/) 读取参数，结合结构和限位组装规格。资产和 `POLICIES` 仍在各型号包。任务包读取轻量配置，使用 Python 标准库和 NumPy，通过类型注解描述机器人和物理状态。修改判定规则不需要修改逆运动学。
 
 ### 历史格式与证据范围
+
+[记录参数检查](../data_collection/metadata.py) 优先使用合法的文件时钟、目标、步数和相机尺寸。v3 放置容差允许更严格的录制值，上限固定为 1 mm。旧文件不受当前录制分辨率和新实验收紧精度的影响。
 
 - v1 用保存的环境 ID 恢复原生 Gym 任务。缺少交接类型的双臂文件按 `table` 解释。原生成功、奖励与终止逻辑保留在 ManiSkill 兼容场景中。离线只能核实保存过的目标距离、释放、撤离及交接证据。
 - v2 由统一状态重建阶段和 25 mm 历史目标判定。没有 `cube_stationary`，对放置任务无法仅从离线数据证明每一个未成功帧的静止情况。需要时使用同后端回放核对。
@@ -52,6 +54,8 @@
 - 位置误差以方块中心和目标中心的三维差向量计算。末帧使用双精度直接判定。中间阶段仅在原生记录为单精度且位置能无损还原时还原精度，以免改变临界帧。HDF5 保持 T+1 个状态、T 个动作，CSV 初态动作和奖励留空。
 
 ## 本次验证范围
+
+以下数字对应早期任务模块迁移。配置管理重构的结果见 [README](../README.md#configuration-refactor-results)。
 
 ### 自动化测试
 
@@ -93,12 +97,25 @@ ManiSkill3/
 │   ├── data/
 │   └── data_csv/
 ├── configs/
+│   ├── robots/
+│   │   ├── __init__.py
+│   │   ├── franka_panda.py
+│   │   └── ur5.py
 │   ├── __init__.py
-│   └── camera.py
+│   ├── acceptance.py
+│   ├── backend.py
+│   ├── camera.py
+│   ├── dataset.py
+│   ├── object.py
+│   ├── paths.py
+│   ├── runtime.py
+│   ├── sensors.py
+│   └── task.py
 ├── data_collection/
 │   ├── __init__.py
 │   ├── hdf5_to_csv.py
 │   ├── inspect_episode.ipynb
+│   ├── metadata.py
 │   ├── quality.py
 │   ├── replay.py
 │   ├── runner.py
@@ -110,6 +127,7 @@ ManiSkill3/
 │   ├── air_handoff.png
 │   ├── Apache-2.0.txt
 │   ├── ASSET_LICENSES.md
+│   ├── CONFIGS.md
 │   ├── LEGACY_MANISKILL.md
 │   ├── pickplace_preview.png
 │   ├── preview.png
@@ -166,6 +184,7 @@ ManiSkill3/
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── air_handoff.py
 │   │   │   │   ├── pick_place.py
+│   │   │   │   ├── tabletop.py
 │   │   │   │   └── ur5.py
 │   │   │   ├── __init__.py
 │   │   │   ├── adapter.py
@@ -206,6 +225,7 @@ ManiSkill3/
 │   ├── __init__.py
 │   ├── acceptance.py
 │   ├── test_backends.py
+│   ├── test_configs.py
 │   ├── test_kinematics.py
 │   ├── test_sensors.py
 │   └── test_tasks.py

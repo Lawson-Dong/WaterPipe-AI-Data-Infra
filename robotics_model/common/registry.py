@@ -2,12 +2,12 @@
 
 from importlib import import_module
 
+from configs.runtime import DEFAULT_ROBOT
 from robotics_model.franka_panda.robot_config import SPEC as PANDA
 from robotics_model.ur5.robot_config import SPEC as UR5
 from tasks import get_task_spec
 
 ROBOTS = {spec.robot_id: spec for spec in (PANDA, UR5)}
-DEFAULT_ROBOT = PANDA.robot_id
 
 
 def policy_for(robot_id: str, task: str):

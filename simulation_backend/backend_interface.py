@@ -5,9 +5,11 @@ import json
 
 import numpy as np
 
+from configs.backend import CONTROL_HZ
+from configs.runtime import RANDOM_SEED_LIMIT
 from configs.camera import RGB_SIZE, recording_camera
 from robotics_model.common.registry import ROBOTS
-from tasks import FINAL_PLACEMENT_TOLERANCE_M, create_task
+from tasks import create_task
 
 from .types import CONTROL, Config, ObjectState, RobotState, SimulationState, Transition
 
@@ -16,7 +18,7 @@ class BaseSimulationBackend(ABC):
     name: str
     version: str
     simulation_frequency: int
-    control_frequency: int = 20
+    control_frequency: int = CONTROL_HZ
     raw_format: str
 
     def __init__(self, config: Config):
@@ -30,10 +32,11 @@ class BaseSimulationBackend(ABC):
     def reset(self, seed: int | None = None) -> SimulationState:
         if self.closed:
             raise RuntimeError("Backend is closed")
-        self.seed = int(np.random.default_rng().integers(2**31)) if seed is None else int(seed)
+        self.seed = int(np.random.default_rng().integers(RANDOM_SEED_LIMIT)) if seed is None else int(seed)
         self.tick = 0
         self.done = False
-        self.progress = create_task(self.config.task, self.spec, self.config.schema)
+        self.progress = create_task(self.config.task, self.spec, self.config.schema,
+                                    placement_tolerance_m=self.config.placement_tolerance_m)
         self._reset(self.seed)
         self._state = self._snapshot()
         return self._state
@@ -117,7 +120,7 @@ class BaseSimulationBackend(ABC):
                     joint_names=json.dumps(self.spec.joint_names), arm_dof=self.spec.dof,
                     gripper_type=self.spec.gripper_type, action_dim=c.arms*self.spec.action_dim,
                     observation_dim=self.spec.observation_dim(c.arms),
-                    placement_tolerance=FINAL_PLACEMENT_TOLERANCE_M,
+                    placement_tolerance=c.placement_tolerance_m,
                     final_position_error=self.get_state().position_error,
                     num_arms=c.arms, task_name=c.task, env_id=c.task_spec.env_id, seed=self.seed,
                     simulation_frequency=self.simulation_frequency, control_frequency=self.control_frequency,

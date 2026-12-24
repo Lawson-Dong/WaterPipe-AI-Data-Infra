@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from configs import backend as physics
 from robotics_model.common.spec import RobotSpec
 from simulation_backend.types import ObjectState, RobotState
 
@@ -67,7 +68,8 @@ class CPUScene:
                 force = forces[link]
                 normal = sign * link.entity_pose.to_transformation_matrix()[:3, 1]
                 length = np.linalg.norm(force)
-                if length < .5 or np.dot(force, normal) < .087155743 * length:
+                if (length < physics.MS_FINGER_FORCE_N
+                        or np.dot(force, normal) < physics.MS_MIN_NORMAL_COS * length):
                     held = False
                     break
             pose = pose_array(tcp.entity_pose)
@@ -75,8 +77,9 @@ class CPUScene:
             axes = frames[:, :3, 0]
             jacobian = np.column_stack((np.cross(axes, pose[:3] - frames[:, :3, 3]), axes)).T
             robots.append(RobotState(art.qpos, art.qvel, pose, held, jacobian))
-        supported = self.table in forces and abs(forces[self.table][2]) > .01
-        still = np.linalg.norm(self.cube.linear_velocity) < .01 and np.linalg.norm(self.cube.angular_velocity) < .1
+        supported = self.table in forces and abs(forces[self.table][2]) > physics.MS_TABLE_FORCE_N
+        still = (np.linalg.norm(self.cube.linear_velocity) < physics.STILL_LINEAR_M_S
+                 and np.linalg.norm(self.cube.angular_velocity) < physics.STILL_ANGULAR_RAD_S)
         cube = ObjectState(pose_array(self.cube.entity_pose), self.goal.entity_pose.p, bool(supported), bool(still))
         # Native ManiSkill layout: pose + twist per rigid body and articulation root, then qpos, qvel.
         values = []

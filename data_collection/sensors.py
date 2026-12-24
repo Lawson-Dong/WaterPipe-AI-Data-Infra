@@ -10,11 +10,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from configs.camera import RGB_SHAPE, recording_camera
+from configs.sensors import DEFAULT_FPS, TIMESTAMP_ATOL_S
 
 if TYPE_CHECKING:
     from simulation_backend import BaseSimulationBackend, SimulationState
 
-DEFAULT_FPS = 10
 _ARM_FIELDS = ("qpos", "qvel", "tcp_pose")
 
 
@@ -79,7 +79,7 @@ class SensorManager:
         expected = tick / self.control_frequency
         timestamp = getattr(state, "time", None)
         if (not isinstance(timestamp, (int, float, np.floating)) or not isfinite(timestamp)
-                or abs(timestamp - expected) > 1e-9):
+                or abs(timestamp - expected) > TIMESTAMP_ATOL_S):
             raise ValueError(f"timestamps at step {tick}: expected {expected} s, got {timestamp!r}")
         if not state.robots or len(state.robots) != self.config.arms:
             raise ValueError(f"robots at step {tick}: expected {self.config.arms} arms")

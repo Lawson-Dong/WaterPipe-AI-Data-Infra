@@ -10,6 +10,8 @@ if __name__ == "__main__" and not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from configs.dataset import CSV_BLOCK_ROWS, CSV_ENCODING, LEGACY_ROBOT
+from data_collection.metadata import recorded_clock
 from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
 from data_collection import CSV_DIR, DATA_DIR
 from data_collection.trajectory import verify
@@ -46,15 +48,15 @@ def column_names(obs_dim: int, arms: int = 1, robot_id: str = DEFAULT_ROBOT):
 
 
 def rows(h5):
-    hz = int(h5.attrs["control_hz"])
+    hz = recorded_clock(h5.attrs).control_hz
     states = ("tcp_pose", "cube_pose", "goal_pos", "qpos", "qvel", "is_grasped", "success", "obs")
     if "arm_grasped" in h5:
         states += ("arm_grasped",)
     transitions = ("actions", "rewards", "terminated", "truncated")
     # Read only numeric data. State t is reached by action t-1.
     count = len(h5["obs"])
-    for start in range(0, count, 1024):
-        end = min(count, start + 1024)
+    for start in range(0, count, CSV_BLOCK_ROWS):
+        end = min(count, start + CSV_BLOCK_ROWS)
         state = {key: h5[key][start:end] for key in states}
         first = max(0, start - 1)
         moves = {key: h5[key][first:end - 1] for key in transitions}
@@ -82,10 +84,10 @@ def convert(source: Path, directory: Path = CSV_DIR) -> Path:
         raise FileExistsError(target)
     partial = target.with_suffix(".csv.partial")
     with h5py.File(source, "r") as h5:
-        with partial.open("x", encoding="utf-8-sig", newline="") as stream:
+        with partial.open("x", encoding=CSV_ENCODING, newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow(column_names(h5["obs"].shape[1], int(h5.attrs.get("num_arms", 1)),
-                                         h5.attrs.get("robot_id", DEFAULT_ROBOT)))
+                                         h5.attrs.get("robot_id", LEGACY_ROBOT)))
             writer.writerows(rows(h5))
     partial.rename(target)
     return target
@@ -93,7 +95,7 @@ def convert(source: Path, directory: Path = CSV_DIR) -> Path:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("paths", type=Path, nargs="*", help="Default: missing CSVs for collected_data/data/*.h5")
+    parser.add_argument("paths", type=Path, nargs="*", help=f"Default: missing CSVs for *.h5 under {DATA_DIR}")
     paths = parser.parse_args().paths or sorted(DATA_DIR.glob("*.h5"))
     if not paths:
         print("No HDF5 files found. Run main.py first.")

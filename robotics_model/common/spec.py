@@ -1,7 +1,9 @@
 """Robot dimensions, joint order, bases and control semantics."""
 
 from dataclasses import dataclass
-from math import pi
+from math import isfinite, pi
+
+from configs.robots import CLOSED_TARGET_M, OPEN_SLIDE_M
 
 
 @dataclass(frozen=True)
@@ -19,9 +21,18 @@ class RobotSpec:
     delta_limit: float
     handoff_offset: float
     handoff_height: float
-    open_slide: float = .04
-    closed_target: float = -.01
+    open_slide: float = OPEN_SLIDE_M
+    closed_target: float = CLOSED_TARGET_M
     gripper_type: str = "parallel_two_finger"
+
+    def __post_init__(self):
+        if (len(self.home) != self.state_dim or len(self.limits) != self.state_dim
+                or any(not low <= q <= high for q, (low, high) in zip(self.home, self.limits))):
+            raise ValueError(f"Invalid home joint positions for {self.robot_id}")
+        if not all(isfinite(x) and x > 0 for x in (self.delta_limit, self.ik_damping, self.open_slide)):
+            raise ValueError("Invalid joint, IK or finger settings")
+        if not self.closed_target < self.open_slide:
+            raise ValueError("Closed target must be below the open slide")
 
     @property
     def dof(self) -> int:

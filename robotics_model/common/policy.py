@@ -3,6 +3,8 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from configs import robots as motion
+from configs.robots import franka_panda as defaults
 from simulation_backend import BaseSimulationBackend
 
 
@@ -24,9 +26,10 @@ def joint_action(jacobian: np.ndarray, error: np.ndarray, spec) -> np.ndarray:
 
 
 class PickPolicy:
-    clearance = .075
-    align_fraction = .23
-    def __init__(self, task: BaseSimulationBackend, steps: int = 50, *, arm: int = 0, goal=None):
+    clearance = defaults.PICK_CLEARANCE_M
+    align_fraction = defaults.ALIGN_FRACTION
+
+    def __init__(self, task: BaseSimulationBackend, steps: int = motion.SHORT_PICK_STEPS, *, arm: int = 0, goal=None):
         self.task, self.arm, self.steps = task, arm, steps
         self.initial_tcp = self.tcp[:3].copy()
         cube = task.get_object_state()
@@ -35,7 +38,7 @@ class PickPolicy:
         self.down = Rotation.from_quat(self.tcp[[4, 5, 6, 3]])
         self.yaw = face_yaw(cube.pose)
         self.close_step = None
-        self.grip_steps = 5
+        self.grip_steps = motion.GRIP_STEPS
 
     @property
     def tcp(self) -> np.ndarray:
@@ -43,29 +46,29 @@ class PickPolicy:
 
     def target_position(self, step, pos):
         # Spread the approach and descent over longer episodes.
-        if self.steps > 50 and step < self.steps * 0.4:
+        if self.steps > motion.SHORT_PICK_STEPS and step < self.steps * 0.4:
             phase = step / (self.steps * 0.2)
             hover = self.start + [0, 0, self.clearance]
             if phase < 1:
                 return self.initial_tcp + smooth_progress(phase) * (hover - self.initial_tcp)
             return hover + smooth_progress(phase - 1) * (self.start - hover)
 
-        if self.close_step is None and np.linalg.norm(pos - self.start) < 0.006:
+        if self.close_step is None and np.linalg.norm(pos - self.start) < motion.GRASP_DISTANCE_M:
             self.close_step = step
         if self.close_step is None:
             target = self.start.copy()
-            if np.linalg.norm(pos[:2] - target[:2]) > 0.012:
+            if np.linalg.norm(pos[:2] - target[:2]) > motion.APPROACH_XY_M:
                 target[2] += self.clearance
             return target
         lift_step = self.close_step + self.grip_steps
         if step < lift_step:
             return self.start
-        if self.steps <= 50:
+        if self.steps <= motion.SHORT_PICK_STEPS:
             return self.goal
         # Lift clear of the table even for a low goal, then allow time to settle.
         progress = smooth_progress((step - lift_step) / max(1, self.steps * 0.93 - lift_step))
         target = self.start + progress * (self.goal - self.start)
-        target[2] += 0.06 * 4 * progress * (1 - progress)
+        target[2] += motion.PICK_ARC_M * 4 * progress * (1 - progress)
         return target
 
     def plan(self, step, pos):

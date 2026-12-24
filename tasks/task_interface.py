@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Mapping
 
 import numpy as np
 
+from configs.dataset import LEGACY_GOAL_RADIUS_M, SCHEMA_VERSION
 from .common import (CLEARANCE_M, FINAL_PLACEMENT_TOLERANCE_M, HALF_SIZE, MAX_ARM_SPEED,
                      OPEN_MARGIN_M, STAGE_TOLERANCE_M, TABLE_HEIGHT_TOLERANCE_M)
 from .common.sampling import sample_tabletop
@@ -43,7 +44,7 @@ class TaskSpec:
     def tolerance(self, schema: int) -> float:
         if self.requires_release and schema >= 3:
             return FINAL_PLACEMENT_TOLERANCE_M
-        return STAGE_TOLERANCE_M
+        return LEGACY_GOAL_RADIUS_M if schema < 3 else STAGE_TOLERANCE_M
 
     def check_robot(self, robot: RobotSpec) -> None:
         if robot.gripper_type != self.required_gripper:
@@ -63,6 +64,7 @@ class TaskFrame:
     min_tcp_z: float
     supported: bool
     stationary: bool | None  # Not recorded before schema v3
+    stage_tolerance_m: float = STAGE_TOLERANCE_M
 
     @property
     def height(self) -> float:
@@ -75,7 +77,7 @@ class TaskFrame:
     @property
     def near(self) -> bool:
         # Intermediate gates retain the native precision of the original state.
-        return np.linalg.norm(self.xyz - self.goal) <= STAGE_TOLERANCE_M
+        return np.linalg.norm(self.xyz - self.goal) <= self.stage_tolerance_m
 
     @property
     def error_m(self) -> float:
@@ -93,11 +95,13 @@ class TaskAssessment:
 class BaseTask(ABC):
     spec: TaskSpec
 
-    def __init__(self, robot: RobotSpec, schema: int = 3):
+    def __init__(self, robot: RobotSpec, schema: int = SCHEMA_VERSION):
         if schema not in (1, 2, 3):
             raise ValueError(f"Unknown task schema {schema}")
         self.spec.check_robot(robot)
         self.robot, self.schema = robot, schema
+        self.tolerance_m = self.spec.tolerance(schema)
+        self.stage_tolerance_m = LEGACY_GOAL_RADIUS_M if schema < 3 else STAGE_TOLERANCE_M
         self.reset()
 
     def reset(self) -> None:
@@ -121,7 +125,7 @@ class BaseTask(ABC):
             cube.pose[:3], cube.goal, tuple(a.grasped for a in arms),
             tuple(np.max(np.abs(a.qvel[:k])) for a in arms),
             min(np.min(a.qpos[k:]) for a in arms), min(a.tcp_pose[2] for a in arms),
-            cube.on_table, cube.stationary,
+            cube.on_table, cube.stationary, self.stage_tolerance_m,
         )
         return self.update(frame, final=final, native_success=native_success)
 
@@ -148,8 +152,8 @@ class BaseTask(ABC):
 
     def placement_issues(self, frame: TaskFrame) -> list[str]:
         reasons = []
-        if self.schema >= 3 and frame.error_m > self.spec.tolerance(self.schema):
-            reasons.append("placement error > 1 mm")
+        if self.schema >= 3 and frame.error_m > self.tolerance_m:
+            reasons.append(f"placement error > {self.tolerance_m * 1000:g} mm")
         if self.schema < 3 and not frame.near:
             reasons.append("outside historical goal radius")
         if self.stage != 4:
@@ -178,4 +182,6 @@ class BaseTask(ABC):
         """Reconstruct progress in isolation without modifying this live episode."""
         from .common.validation import validate_trajectory
 
-        return validate_trajectory(type(self)(self.robot, self.schema), states)
+        check = type(self)(self.robot, self.schema)
+        check.tolerance_m = self.tolerance_m
+        return validate_trajectory(check, states)

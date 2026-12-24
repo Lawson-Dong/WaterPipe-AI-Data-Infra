@@ -5,6 +5,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from hashlib import sha256
 from tempfile import NamedTemporaryFile
 
+from configs.robots import FINGER_FORCE_N, ur5 as cfg
 from ..robot_config import SPEC, MASS, TORQUE
 from .geometry import FINGERS, LINKS, PARTS, ZERO, frames, vec
 
@@ -43,8 +44,9 @@ def description() -> bytes:
         SubElement(joint, "origin", xyz=vec(xyz), rpy=vec(rpy))
         if kind != "fixed":
             SubElement(joint, "axis", xyz=vec(axis))
+            speed = cfg.URDF_SPEED_RAD_S if kind == "revolute" else cfg.URDF_SLIDE_SPEED_M_S
             SubElement(joint, "limit", lower=str(limits[0]), upper=str(limits[1]),
-                       effort=str(effort), velocity="3.14")
+                       effort=str(effort), velocity=str(speed))
 
     add_link("base", 1.)
     for j, (link, (xyz, rpy)) in enumerate(zip(LINKS, frames())):
@@ -55,7 +57,7 @@ def description() -> bytes:
     for j, name in enumerate(FINGERS):
         add_link(name, .06, (0, 0, .085))
         connect(SPEC.fingers[j], LINKS[-1], name, ZERO, ZERO, "prismatic",
-                (0, 1-2*j, 0), 30, SPEC.limits[SPEC.dof+j])
+                (0, 1-2*j, 0), FINGER_FORCE_N, SPEC.limits[SPEC.dof+j])
     add_link("tcp", .001)
     connect("tool_center", LINKS[-1], "tcp", (0, 0, SPEC.tcp_offset), ZERO, "fixed", None, None, None)
     return tostring(robot, encoding="utf-8")

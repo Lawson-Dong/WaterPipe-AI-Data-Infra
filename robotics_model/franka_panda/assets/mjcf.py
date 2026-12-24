@@ -3,6 +3,8 @@
 from math import pi
 from xml.etree.ElementTree import Element, SubElement
 
+from configs import robots as tool
+from configs.robots import franka_panda as cfg
 from ..robot_config import CHAIN, SPEC
 
 WHITE = ".89 .91 .94 1"
@@ -31,7 +33,7 @@ def add_robot(world: Element, drives: Element, index: int, dual: bool) -> None:
         link = SubElement(parent, "body", name=joint, pos=vec(offset),
                           euler=f"{roll*pi/2} 0 0", gravcomp="1")
         SubElement(link, "joint", name=joint, type="hinge", axis="0 0 1",
-                   range=vec(limits), armature=".14", damping="1")
+                   range=vec(limits), armature=str(cfg.MJ_ARMATURE), damping=str(tool.MJ_JOINT_DAMPING))
         radius = .056 if j < 5 else .043
         SubElement(link, "geom", type="cylinder", size=f"{radius} .046", mass=".48",
                    rgba=DARK if j in (2, 4, 6) else WHITE, **mask)
@@ -40,8 +42,9 @@ def add_robot(world: Element, drives: Element, index: int, dual: bool) -> None:
         if any(extent):
             SubElement(link, "geom", type="capsule", fromto="0 0 0 "+vec(extent),
                        size=str(radius*.79), mass="1.2" if j < 5 else ".45", rgba=WHITE, **mask)
-        limit = 87 if j <= 4 else 12
-        SubElement(drives, "position", joint=joint, name=joint, kp="1000", kv="52",
+        limit = cfg.TORQUE_NM[j-1]
+        SubElement(drives, "position", joint=joint, name=joint,
+                   kp=str(cfg.MJ_ARM_KP), kv=str(cfg.MJ_ARM_KV),
                    ctrlrange=vec(limits), forcerange=f"-{limit} {limit}")
         parent = link
 
@@ -54,11 +57,14 @@ def add_robot(world: Element, drives: Element, index: int, dual: bool) -> None:
         finger = name + f"finger{i}"
         body = SubElement(hand, "body", name=finger, pos="0 0 .0584", gravcomp="1")
         SubElement(body, "joint", name=finger, type="slide", axis=f"0 {sign} 0",
-                   range="0 .04", damping="1", armature=".01")
+                   range=vec(SPEC.limits[SPEC.dof+i]), damping=str(tool.MJ_JOINT_DAMPING),
+                   armature=str(tool.MJ_FINGER_ARMATURE))
         SubElement(body, "geom", type="box", size=".008 .006 .020",
                    pos=f"0 {sign*.011} .016", rgba=WHITE, mass=".045", **mask)
         SubElement(body, "geom", name=finger, type="box", size=".008 .007 .008",
                    pos=f"0 {sign*.007} .045", rgba=DARK, mass=".015",
-                   condim="4", friction="2 .02 .001", **mask)
-        SubElement(drives, "position", joint=finger, name=finger, kp="1000", kv="16",
-                   ctrlrange="-.01 .04", forcerange="-30 30")
+                   condim="4", friction=vec(tool.MJ_PAD_FRICTION), **mask)
+        SubElement(drives, "position", joint=finger, name=finger,
+                   kp=str(tool.MJ_FINGER_KP), kv=str(tool.MJ_FINGER_KV),
+                   ctrlrange=vec((SPEC.closed_target, SPEC.open_slide)),
+                   forcerange=vec((-tool.FINGER_FORCE_N, tool.FINGER_FORCE_N)))

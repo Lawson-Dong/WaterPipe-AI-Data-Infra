@@ -1,6 +1,5 @@
-"""Project paths independent of adapter location and working directory."""
+"""Compatibility exports for project-wide paths."""
 
-from pathlib import Path
+from configs.paths import CACHE, PROJECT_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CACHE = PROJECT_ROOT / ".cache"
+__all__ = ["CACHE", "PROJECT_ROOT"]

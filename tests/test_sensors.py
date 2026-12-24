@@ -16,13 +16,12 @@ import h5py
 import numpy as np
 
 from configs.camera import RGB_SHAPE
+from configs.paths import CACHE
 from data_collection.runner import collect
 from data_collection.sensors import SensorManager
 from data_collection.trajectory import Episode
 from simulation_backend import BaseSimulationBackend, Config
 from simulation_backend.types import ObjectState, RobotState
-
-CACHE = Path(__file__).resolve().parents[1] / ".cache"
 
 
 class FakeBackend(BaseSimulationBackend):

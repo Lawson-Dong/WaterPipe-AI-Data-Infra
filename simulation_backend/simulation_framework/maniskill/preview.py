@@ -7,8 +7,8 @@ import moderngl as gl
 import numpy as np
 import trimesh
 
-from configs.camera import overview
-from simulation_backend.types import GOAL_MARKER_RADIUS
+from configs.camera import MS_FAR_M, MS_NEAR_M, MS_RGB_SCALE, overview, render_size
+from configs.object import GL_CUBE_RGB, GL_GOAL_RGB, GOAL_MARKER_RADIUS
 
 VERTEX = """
 #version 330
@@ -59,10 +59,10 @@ void main() {
 """
 
 
-def camera_matrix(eye, target, projection):
+def camera_matrix(eye, target, projection, up=(0, 0, 1)):
     forward = np.subtract(target, eye)
     forward /= np.linalg.norm(forward)
-    right = np.cross(forward, [0, 0, 1])
+    right = np.cross(forward, up)
     right /= np.linalg.norm(right)
     view = np.eye(4)
     view[:3, :3] = [right, np.cross(right, forward), -forward]
@@ -99,10 +99,10 @@ def urdf_parts(agent):
 
 
 class Preview:
-    def __init__(self, task):
+    def __init__(self, task, *, viewer=False, rgb=True):
         robots = getattr(task.agent, "agents", [task.agent])
         dual = len(robots) == 2
-        self.size = (768, 768)
+        self.size = render_size(viewer, rgb, MS_RGB_SCALE)
         self.ctx = ctx = gl.create_standalone_context(require=330)
         print("OpenGL:", ctx.info["GL_RENDERER"], ctx.info["GL_VERSION"])
         ctx.enable(gl.DEPTH_TEST | gl.BLEND)
@@ -116,11 +116,15 @@ class Preview:
         config = overview(len(robots))
         center = np.array(config["look_at_m"])
         eye = np.array(config["eye_m"])
-        # Square perspective camera and an orthographic shadow map.
+        # Perspective camera and an orthographic shadow map.
         focal = config['focal_ndc']
-        projection = np.array([[focal, 0, 0, 0], [0, focal, 0, 0],
-                               [0, 0, -1.02, -.202], [0, 0, -1, 0]])
-        camera = camera_matrix(eye, center, projection)
+        aspect = self.size[0] / self.size[1]
+        near, far = MS_NEAR_M, MS_FAR_M
+        z = -(far + near) / (far - near)
+        depth = -2 * far * near / (far - near)
+        projection = np.array([[focal/aspect, 0, 0, 0], [0, focal, 0, 0],
+                               [0, 0, z, depth], [0, 0, -1, 0]])
+        camera = camera_matrix(eye, center, projection, config["up"])
         light = camera_matrix(center + [.65, -.55, 1.5], center,
                               np.diag([1., 1., -.5, 1.]))
         light[2, 3] -= 1.
@@ -138,8 +142,8 @@ class Preview:
                 self.add(*part)
         cube = trimesh.creation.box([2 * task.cube_half_size] * 3)
         cube.unmerge_vertices()
-        self.add(task.cube, cube, (.96, .13, .08))
-        self.add(task.goal_site, trimesh.creation.icosphere(radius=GOAL_MARKER_RADIUS), (.08, 1., .48), 2)
+        self.add(task.cube, cube, GL_CUBE_RGB)
+        self.add(task.goal_site, trimesh.creation.icosphere(radius=GOAL_MARKER_RADIUS), GL_GOAL_RGB, 2)
 
     def add(self, obj, mesh, color, kind=0):
         data = np.column_stack((mesh.vertices, mesh.vertex_normals)).astype("f4")
@@ -166,7 +170,7 @@ class Preview:
             self.program["kind"].value = kind
             shaded.render()
         pixels = np.frombuffer(self.frame.read(components=3), np.uint8)
-        image = pixels.reshape(*self.size, 3)[::-1]
+        image = pixels.reshape(self.size[1], self.size[0], 3)[::-1]
         return image
 
     def close(self):

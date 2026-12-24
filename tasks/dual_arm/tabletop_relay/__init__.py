@@ -17,11 +17,11 @@ class TabletopRelay(RelayTask):
         return self._placed(frame)
 
     def check_history(self, states) -> str:
-        check_table_relay(states)
+        check_table_relay(states, self.stage_tolerance_m)
         return ""
 
 
-def check_table_relay(states) -> None:
+def check_table_relay(states, radius_m: float = STAGE_TOLERANCE_M) -> None:
     """Require supported release at the center, a second lift and a supported landing."""
     success = states["success"][:]
     if not success.any():
@@ -29,7 +29,7 @@ def check_table_relay(states) -> None:
     left, right = states["arm_grasped"][:].T
     cube = states["cube_pose"][:, :3]
     high = cube[:, 2] >= HALF_SIZE + LIFT_HEIGHT_M - 1e-6
-    near = np.linalg.norm(cube - states["goal_pos"][:], axis=1) <= STAGE_TOLERANCE_M
+    near = np.linalg.norm(cube - states["goal_pos"][:], axis=1) <= radius_m
     supported = states["on_table"][:] & (np.abs(cube[:, 2] - HALF_SIZE) < TABLE_HEIGHT_TOLERANCE_M)
     released = supported & ~left & ~right
     if not (near & released)[success].all():

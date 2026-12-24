@@ -1,12 +1,13 @@
 """Legacy progress API. Task state and rules live in the tasks package."""
 
+from configs.dataset import SCHEMA_VERSION
 from tasks import create_task
 
 
 class TaskProgress:
     """Preserve the original robot spec and writable counters for older callers."""
 
-    def __init__(self, task, spec, schema: int = 3):
+    def __init__(self, task, spec, schema: int = SCHEMA_VERSION):
         self.task, self.spec, self.schema = task, spec, schema
         self._progress = create_task(task, spec, schema)
 

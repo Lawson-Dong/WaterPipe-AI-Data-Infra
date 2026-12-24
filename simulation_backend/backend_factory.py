@@ -2,6 +2,7 @@
 
 from importlib import import_module
 
+from configs.runtime import DEFAULT_BACKEND
 from .backend_interface import BaseSimulationBackend
 from .types import Config
 
@@ -11,7 +12,7 @@ BACKENDS = {
 }
 
 
-def create_backend(name: str = "maniskill", config: Config | None = None) -> BaseSimulationBackend:
+def create_backend(name: str = DEFAULT_BACKEND, config: Config | None = None) -> BaseSimulationBackend:
     if name not in BACKENDS:
         raise ValueError(f"Unknown backend {name!r}. Choose from {tuple(BACKENDS)}")
     module, adapter = BACKENDS[name]

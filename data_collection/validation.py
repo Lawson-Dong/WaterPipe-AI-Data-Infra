@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from data_collection.metadata import recorded_tolerance
 from robotics_model.common.spec import RobotSpec
 from tasks import TaskAssessment, create_task, recorded_task
 
@@ -14,7 +15,8 @@ __all__ = ["validate_task", "check_handoff", "check_table_relay"]
 
 def validate_task(h5, robot: RobotSpec) -> TaskAssessment:
     schema = int(h5.attrs.get("schema_version", 1))
-    task = create_task(recorded_task(h5.attrs), robot, schema)
+    task = create_task(recorded_task(h5.attrs), robot, schema,
+                       placement_tolerance_m=recorded_tolerance(h5.attrs))
     if int(h5.attrs.get("num_arms", 1)) != task.spec.num_arms:
         raise ValueError(f"Arm count does not match task {task.spec.task_id}")
     keys = ["qpos", "qvel", "tcp_pose", "cube_pose", "goal_pos", "is_grasped", "success"]

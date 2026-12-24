@@ -11,10 +11,13 @@ if __name__ == "__main__" and not __package__:
 
 import numpy as np
 
-from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
+from configs import runtime
+from configs.paths import CSV_FOLDER, HDF5_FOLDER
+from configs.sensors import DEFAULT_FPS, DEFAULT_RGB
+from robotics_model.common.registry import ROBOTS, policy_for
 from data_collection import COLLECTED_DIR
 from data_collection.hdf5_to_csv import convert, csv_path
-from data_collection.sensors import DEFAULT_FPS, SensorManager
+from data_collection.sensors import SensorManager
 from data_collection.trajectory import Episode
 from simulation_backend import BaseSimulationBackend, Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
@@ -37,7 +40,7 @@ def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phas
 
 
 def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Path,
-            log_every: int = 20, fps: int = DEFAULT_FPS) -> bool:
+            log_every: int = runtime.DEFAULT_LOG_EVERY, fps: int = DEFAULT_FPS) -> bool:
     for path in (output, csv_path(output, csv_dir)):
         if path.exists() or path.with_name(path.name + ".partial").exists():
             raise FileExistsError(f"Output or partial file already exists: {path}")
@@ -74,7 +77,8 @@ def run(args: argparse.Namespace) -> list[Path]:
     spec = get_task_spec(task)
     seed = args.seed
     if seed is None:
-        seed = secrets.randbelow(2**31) if spec.random_seed else 0
+        limit = min(runtime.RANDOM_SEED_LIMIT, 2**32 - args.episodes + 1)
+        seed = secrets.randbelow(limit) if spec.random_seed else runtime.DEFAULT_SEED
     config = Config(task, args.steps, args.stop_on_success, args.viewer, args.rgb, args.renderer,
                     goal_xy=tuple(args.goal_xy) if args.goal_xy else None, robot_id=args.robot)
     prefix = spec.prefix
@@ -83,8 +87,8 @@ def run(args: argparse.Namespace) -> list[Path]:
     with create_backend(args.backend, config) as backend:
         for i in range(args.episodes):
             filename = f"{args.backend}_{args.robot}_{prefix}_{seed+i}_{datetime.now():%Y%m%d_%H%M%S_%f}.h5"
-            output = args.output or args.output_dir / "data" / filename
-            successes += collect(backend, seed+i, output, args.output_dir / "data_csv",
+            output = args.output or args.output_dir / HDF5_FOLDER / filename
+            successes += collect(backend, seed+i, output, args.output_dir / CSV_FOLDER,
                                  args.log_every, args.fps)
             paths.append(output)
     print(f"Completed {len(paths)} episodes, {successes} successful")
@@ -93,29 +97,39 @@ def run(args: argparse.Namespace) -> list[Path]:
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--robot", choices=ROBOTS, default=DEFAULT_ROBOT)
+    parser.add_argument("--robot", choices=ROBOTS, default=runtime.DEFAULT_ROBOT)
     parser.add_argument("--list-robots", action="store_true", help="List available robots")
-    parser.add_argument("--backend", choices=BACKENDS, default="maniskill")
-    parser.add_argument("--episodes", type=int, default=1, help="Increment the seed for each episode")
-    parser.add_argument("--output-dir", type=Path, default=COLLECTED_DIR, help="Root for data/ and data_csv/")
+    parser.add_argument("--backend", choices=BACKENDS, default=runtime.DEFAULT_BACKEND)
+    parser.add_argument("--episodes", type=int, default=runtime.DEFAULT_EPISODES,
+                        help="Increment the seed for each episode")
+    parser.add_argument("--output-dir", type=Path, default=COLLECTED_DIR,
+                        help=f"Root for {HDF5_FOLDER}/ and {CSV_FOLDER}/")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--env", "--env-id", "-e", choices=environments(),
                            help=f"Environment ID (default: {PLACE_ID})")
-    selection.add_argument("--task", choices=task_aliases(), default="pick-place",
+    selection.add_argument("--task", choices=task_aliases(), default=DEFAULT_TASK,
                            help="Task or legacy shortcut")
     selection.add_argument("--list-envs", action="store_true", help="List supported environments and exit")
-    parser.add_argument("--handoff", choices=["air", "table"], help=f"{TWO_ROBOT_ID} only (default: air)")
+    parser.add_argument("--handoff", choices=["air", "table"],
+                        help=f"{TWO_ROBOT_ID} only (default: {runtime.DEFAULT_HANDOFF})")
     parser.add_argument("--goal-xy", type=float, nargs=2, metavar=("X", "Y"),
                         help="Tabletop placement target in world metres")
-    parser.add_argument("--seed", type=int, help="Random for air handoffs, otherwise 0")
-    parser.add_argument("--steps", type=int, default=200, help="Control steps per episode (default: 200)")
-    parser.add_argument("--stop-on-success", action="store_true", help="End early when the task succeeds")
-    parser.add_argument("--viewer", action="store_true", help="Open the 3D viewer")
-    parser.add_argument("--rgb", action="store_true", help="Record RGB frames in HDF5")
-    parser.add_argument("--renderer", choices=["opengl", "sapien"], default="opengl")
-    parser.add_argument("--output", type=Path, help="New file path (default: timestamp in collected_data/data/)")
-    parser.add_argument("--log-every", type=int, default=20)
-    parser.add_argument("--fps", type=int, default=DEFAULT_FPS, help="Viewer frame rate limit")
+    seed_help = f"Default seed: {runtime.DEFAULT_SEED}"
+    if runtime.RANDOMIZE_AIR_SEED:
+        seed_help += " (random for air handoffs)"
+    parser.add_argument("--seed", type=int, help=seed_help)
+    parser.add_argument("--steps", type=int, default=runtime.DEFAULT_STEPS,
+                        help="Control steps per episode (default: %(default)s)")
+    parser.add_argument("--stop-on-success", action=argparse.BooleanOptionalAction,
+                        default=runtime.DEFAULT_STOP_ON_SUCCESS, help="End early when the task succeeds")
+    parser.add_argument("--viewer", action=argparse.BooleanOptionalAction,
+                        default=runtime.DEFAULT_VIEWER, help="Open the 3D viewer")
+    parser.add_argument("--rgb", action=argparse.BooleanOptionalAction,
+                        default=DEFAULT_RGB, help="Record RGB frames in HDF5")
+    parser.add_argument("--renderer", choices=["opengl", "sapien"], default=runtime.DEFAULT_RENDERER)
+    parser.add_argument("--output", type=Path, help=f"New file path (default: timestamp under {HDF5_FOLDER}/)")
+    parser.add_argument("--log-every", type=int, default=runtime.DEFAULT_LOG_EVERY)
+    parser.add_argument("--fps", type=int, default=DEFAULT_FPS, help="Preview rate limit only (default: %(default)s)")
     args = parser.parse_args(argv)
     if args.list_robots:
         for name, spec in ROBOTS.items():
@@ -137,7 +151,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("Use a nonnegative seed and positive --steps, --fps and --log-every")
     if args.episodes < 1 or (args.output and args.episodes != 1):
         parser.error("Use positive --episodes and reserve --output for one episode")
-    if (args.seed or 0) + args.episodes > 2**32:
+    first = args.seed if args.seed is not None else (0 if spec.random_seed else runtime.DEFAULT_SEED)
+    if first < 0 or first + args.episodes > 2**32:
         parser.error("Seeds must fit in an unsigned 32-bit integer")
     return args
 

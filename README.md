@@ -4,7 +4,7 @@ Generate robot manipulation trajectories on Windows with **ManiSkill 3** or **Mu
 
 Scripted controllers use the simulated state, geometric Jacobians and contact feedback to plan motion. These controllers generate the data directly, without a trained reinforcement learning or imitation learning model.
 
-[Quick start](#quick-start) · [Tasks and controls](#tasks-and-controls) · [Data and replay](#data-and-replay) · [Architecture](#architecture) · [Sensor management](#sensor-management) · [Validation](#validation) · [Development](#development) · [Asset licenses](#asset-licenses)
+[Quick start](#quick-start) · [Tasks and controls](#tasks-and-controls) · [Data and replay](#data-and-replay) · [Configuration](#configuration) · [Architecture](#architecture) · [Sensor management](#sensor-management) · [Validation](#validation) · [Development](#development) · [Asset licenses](#asset-licenses)
 
 ## Quick start
 
@@ -138,7 +138,7 @@ CSV contains one row per state. Use HDF5 for RGB, native simulator state, task s
 | `is_grasped`, `arm_grasped`, `success` | T + 1 | Any arm holding the cube, per-arm grasp flags in dual-arm scenes, and current task success |
 | `timestamps`, `stage`, `on_table`, `cube_stationary` | T + 1 | Simulated time in seconds, task stage, table support and cube stability |
 | `raw_state` | T + 1 | Native ManiSkill scene state or MuJoCo `mjSTATE_INTEGRATION`. Width and precision depend on the backend. |
-| `rgb` | T + 1 | Optional `uint8` array of shape `(T+1, 256, 256, 3)` in RGB order with a top-left origin |
+| `rgb` | T + 1 | Optional `uint8` array of shape `(T+1, height, width, 3)` (default 256 by 256) in RGB order with a top-left origin |
 | `actions`, `rewards`, `terminated`, `truncated` | T | Normalized commands, next-state rewards, early termination on success and time-limit flags |
 
 For a single arm, `obs` contains joint positions and velocities, the grasp flag, TCP pose, goal position, cube pose, TCP-to-cube displacement and cube-to-goal displacement. For two arms, it contains A's positions and velocities, B's positions and velocities, both TCP poses, the cube pose, both TCP-to-cube displacements and the cube-to-goal displacement.
@@ -177,6 +177,33 @@ with h5py.File(path, "r") as h:
     assert len(before) == len(actions) == len(after) == len(rewards)
     print(h["tcp_pose"][-1], h["cube_pose"][-1], bool(h["success"][-1]))
 ```
+
+## Configuration
+
+Use CLI flags for a single run. Edit the relevant Python module under [configs/](configs/) for a project default, then start a fresh process or restart the notebook kernel. A command-line value takes precedence over that default. The [configuration guide in Chinese](docs/CONFIGS.md) includes a migration table, units, backend constraints and ten examples.
+
+| To change | Edit | What uses it |
+| --- | --- | --- |
+| Default backend, robot, task, seed policy, horizon, batch and logging | [runtime.py](configs/runtime.py) | CLI, backend factory and frozen `Config` |
+| Control and physics rates, solver, gravity and contact gates | [backend.py](configs/backend.py) | Adapters, MJCF and CPU stepping |
+| Viewpoint, field of view, clipping and image sizes | [camera.py](configs/camera.py) | Renderers, preview and camera metadata |
+| RGB recording and preview speed | [sensors.py](configs/sensors.py) | CLI and `SensorManager` |
+| Cube dimensions, materials, colors and marker radius | [object.py](configs/object.py) | Scenes, samplers, policies and task checks |
+| Spawn bounds, lift, handoff and release evidence | [task.py](configs/task.py) | Sampling, online progress and offline checks |
+| Robot homes, IK, drives and handoff targets | [robots/](configs/robots/) | Model specifications, assets and policies |
+| HDF5 buffering, compression, CSV and historical format rules | [dataset.py](configs/dataset.py) | Recording, verification, export and replay |
+| Final accuracy, minimum rate, seeds, steps and workers | [acceptance.py](configs/acceptance.py) | Released placements, quality summaries and formal tests |
+| Output, cache, model and acceptance directories | [paths.py](configs/paths.py) | Collection and testing from any working directory |
+
+For example, this records two episodes with explicit seeds 41 and 42, regardless of the default step count, viewer and RGB switches.
+
+```bat
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick_place --steps 500 --episodes 2 --seed 41 --rgb --no-viewer --no-stop-on-success --output-dir .cache\experiment
+```
+
+`RGB_SIZE` uses (width, height). Stored arrays use (height, width, 3). The OpenGL preview uses `PREVIEW_SIZE` and preserves the recording aspect ratio when both outputs are active. `--fps` controls wall-clock presentation. Sampling always follows the actual control clock. `HALF_SIZE` is half of the 40 mm cube edge. The 25 mm green marker, the 25 mm intermediate gate and the 1 mm final placement gate have separate settings.
+
+[Recorded parameters](data_collection/metadata.py) take precedence during validation and replay. The reader checks the recorded camera size against the RGB array, validates the clock and recreates the physical substeps, goal override and episode horizon. Schema v3 can record stricter final tolerances up to the 1 mm ceiling. A file cannot relax this ceiling. Legacy files retain the original Panda and their historical rules. Replay checks physics and transitions without drawing a new RGB sequence. Keep the matching code revision and settings for experiments that change unrecorded physical properties such as geometry, friction or gains.
 
 ## Architecture
 
@@ -231,8 +258,24 @@ flowchart TB
     Controller -->|actions| Run
     Run -->|reset and step| API
     Sensors -->|render or get_camera_data| API
-    Camera["configs / camera.py"] --> Sensors
-    Camera --> API
+    subgraph Settings["configs · defaults and immutable values"]
+        Runtime["runtime and paths"]
+        Physics["backend, camera and object"]
+        Signals["sensors and dataset"]
+        Goals["task and acceptance"]
+        Motion["robots"]
+    end
+    Runtime --> Run
+    Physics --> API
+    Physics --> Sensors
+    Signals --> Sensors
+    Signals --> Record
+    Goals --> Rules
+    Goals --> Review
+    Motion --> Models
+    Motion --> Controller
+    Record --> Header["metadata · validated recording settings"]
+    Header --> Replay
     API -->|new task per episode| TaskFactory
     API -->|evaluate each new state once| Task
     Review -->|reconstruct from recorded evidence| Task
@@ -264,7 +307,7 @@ At 20 Hz, the manager samples every 0.05 seconds of simulation time, including w
 | Off | On | Read the offscreen image through `get_camera_data()`. |
 | On | On | Reuse the clean image from `render(phase)`. Request camera pixels only if the preview returns none or the window has closed. |
 
-The preview draws its overlay on a separate display image. Closing the window leaves RGB recording active. Every recorded frame has shape `(256, 256, 3)`, type `uint8`, RGB channel order and a top-left origin. The manager copies the pixels before a renderer can reuse its buffer.
+The preview draws its overlay on a separate display image. Closing the window leaves RGB recording active. By default, each recorded frame has shape `(256, 256, 3)`, type `uint8`, RGB channel order and a top-left origin. The manager copies the pixels before a renderer can reuse its buffer.
 
 `capture` returns a `SensorFrame` with a reference to the existing `SimulationState` and the packed channels. It never calls `step()` or re-evaluates the task. Turning recording off leaves the controller's access to live state unchanged. Missing fields, wrong shapes, non-finite values and timing errors identify the channel and step. The manager never fills a gap with a previous frame.
 
@@ -310,7 +353,7 @@ ManiSkill3/
 │   │   ├── __init__.py
 │   │   └── maniskill/
 │   │       ├── __init__.py   adapter.py   cpu.py   preview.py
-│   │       └── scenes/   __init__.py   air_handoff.py   pick_place.py   ur5.py
+│   │       └── scenes/   __init__.py   air_handoff.py   pick_place.py   tabletop.py   ur5.py
 │   └── physics_engine/
 │       ├── __init__.py
 │       └── mujoco/
@@ -337,12 +380,15 @@ ManiSkill3/
 │       ├── air_handoff/
 │       └── table/
 ├── data_collection/
-│   ├── runner.py   sensors.py   trajectory.py   validation.py   quality.py
+│   ├── runner.py   sensors.py   trajectory.py   metadata.py   validation.py   quality.py
 │   └── replay.py   hdf5_to_csv.py   inspect_episode.ipynb
 ├── collected_data/   data/   data_csv/
-├── configs/   camera.py
-├── tests/   test_sensors.py   test_tasks.py   test_backends.py   test_kinematics.py   acceptance.py
-├── docs/   TASKS.md   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
+├── configs/
+│   ├── __init__.py   runtime.py   backend.py   camera.py   sensors.py   object.py
+│   ├── task.py   dataset.py   acceptance.py   paths.py
+│   └── robots/   __init__.py   franka_panda.py   ur5.py
+├── tests/   test_configs.py   test_sensors.py   test_tasks.py   test_backends.py   test_kinematics.py   acceptance.py
+├── docs/   CONFIGS.md   TASKS.md   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
 ├── LICENSE
 ├── README.md
 └── requirements.txt
@@ -354,10 +400,10 @@ Each task package keeps its implementation in `__init__.py`. The [task migration
 
 - The [backend factory](simulation_backend/backend_factory.py) registers module paths and adapter classes in `BACKENDS`. `create_backend` imports the selected adapter on demand. Importing the public API, listing tasks and checking saved data work without loading either simulator SDK.
 - On the tested installation, ManiSkill indirectly imports `mujoco` through `pytorch_kinematics.mjcf`. When you select ManiSkill, WaterPipe creates only the ManiSkill adapter and PhysX handles the simulation.
-- [BaseSimulationBackend](simulation_backend/backend_interface.py) manages the clock, reset, stepping, state access, rendering and cleanup. [Shared types](simulation_backend/types.py) define configuration, robot and object state, and transitions. Both backends initialize the free cube at reset. Contacts and physics determine its subsequent motion.
-- [Shared paths](simulation_backend/paths.py) resolve `.cache/` relative to the project root. ManiSkill uses `assets/`, `matplotlib/`, `models/` and the native viewer's `imgui.ini` there. Existing `MS_ASSET_DIR` and `MPLCONFIGDIR` settings take precedence.
+- [BaseSimulationBackend](simulation_backend/backend_interface.py) manages the clock, reset, stepping, state access, rendering and cleanup. [Shared types](simulation_backend/types.py) define robot and object state and transitions. The public API and `simulation_backend.types` both re-export the same [Config](configs/runtime.py) class. Its original positional arguments still work. `clock` and `placement_tolerance_m` are keyword-only overrides. Both backends initialize the free cube at reset. Contacts and physics determine its subsequent motion.
+- [Shared paths](configs/paths.py) resolve `.cache/` relative to the project root. ManiSkill uses `assets/`, `matplotlib/`, `models/` and the native viewer's `imgui.ini` there. Existing `MS_ASSET_DIR` and `MPLCONFIGDIR` settings take precedence.
 - The [robot registry](robotics_model/common/registry.py) looks up model parameters in `ROBOTS`. `policy_for` selects a controller by model, task and arm count. Controllers read the shared state and return actions to the collection loop. They have no direct simulator SDK dependency.
-- Robot configurations define joint order, limits, home pose, bases, TCP, gripper and action scales. Shared controllers choose grasp faces from cube orientation and track targets with damped least squares. Model-specific policies tune damping, clearance, lowering and release.
+- Each `robot_config.py` combines the model’s joint order, limits and TCP geometry with the home pose, base locations, gripper and action scales in [configs/robots](configs/robots/). Shared controllers choose grasp faces from cube orientation and track targets with damped least squares. Model-specific policies tune damping, clearance, lowering and release.
 - The [classic UR5 DH parameters](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/) give a shoulder height of 89.159 mm, link lengths of 425 and 392.25 mm, and wrist offsets of 109.15, 94.65 and 82.3 mm. URDF and MJCF share the classic UR5 joint frames and geometry. The custom parallel gripper opens to 80 mm and places the TCP 103.4 mm from the flange. These dimensions apply to the classic UR5 only.
 - The collection layer writes episodes in chunks, checks integrity, evaluates each trajectory and exports CSV. HDF5 retains the native simulator state. Training, dataset curation, deduplication and customer delivery remain outside the current implementation.
 
@@ -447,7 +493,23 @@ with create_backend("mujoco", config) as env:
 | v2 | Preserves the historical Panda contacts, stages, 25 mm target tolerance and hold rules. The file omits the stationary flag, so some unsuccessful placement frames require same-backend replay for a full check. |
 | v1 | Uses original ManiSkill Panda Gym success, rewards and termination during replay. Offline checks use available position, release, retreat and transfer evidence. Missing table support and object velocity cannot be reconstructed from these files. A dual-arm v1 file without a `handoff` attribute defaults to `table`. |
 
-### Sensor refactor results
+### Configuration refactor results
+
+The Windows CPU run passed **41 tests with no skips**, including 10 [configuration tests](tests/test_configs.py). The previous revision was `2a1bc25`. Both versions ran with the same episode seeds and options.
+
+| Check | Result |
+| --- | --- |
+| Default physics and controls | All 20 backend, robot and task combinations completed successfully with seed 0 and 200 actions. The largest final 3D error among the 12 release episodes was 0.948279 mm. |
+| Batch and legacy replay | Eight custom-target runs with seeds 41 and 42 stopped on success. All 28 new integration recordings and eight historical files (four v1 and four v2) passed same-backend replay. |
+| Live preview | ManiSkill Panda placement and MuJoCo UR5 air handoff each displayed 201 frames in a 768 by 768 OpenGL window and recorded 201 RGB frames. |
+| Baseline comparison | All 30 pairs matched in HDF5 values, attributes, dtypes, dimensions, chunking and compression, including the native states. CSV files matched byte for byte. All 3,524 RGB frames across 18 pairs matched pixel for pixel. |
+| Archive review | A read-only check against 2,013 archived results preserved the recorded outcomes, raw errors and failure reasons, including 13 earlier failures. |
+| Changed project defaults | In a separate configuration copy, two existing v3 episodes still validated and replayed after changing the default robot, task, clock, camera dimensions and final tolerance. A four-step reporting check counted both intentionally incomplete tasks as failures. |
+| Alternate settings | Eight nine-step runs used a 36 mm cube, changed initial joints, 200 Hz physics, 25 Hz control, 160 by 96 RGB and two-frame gzip chunks. The measured collision sizes, timesteps, stored images and replay matched the settings. These short runs checked configuration propagation only. |
+
+The full 2,000-episode [formal acceptance suite](#formal-acceptance) was not rerun. This regression sample cannot establish the per-group 99% success rate.
+
+### Earlier sensor refactor results
 
 The Windows CPU run on December 24, 2026 passed **31 tests with no skips**. It included 12 [sensor tests](tests/test_sensors.py) and the 19 existing backend, kinematics and task tests.
 
@@ -484,6 +546,7 @@ See the [task migration report](docs/TASKS.md#%E6%9C%AC%E6%AC%A1%E9%AA%8C%E8%AF%
 ```bat
 cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest tests.test_configs -v
 .\.venv\Scripts\python.exe -m unittest tests.test_sensors -v
 .\.venv\Scripts\python.exe -m unittest tests.test_tasks -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -501,7 +564,7 @@ set OMP_NUM_THREADS=1
 .\.venv\Scripts\python.exe -m tests.acceptance --workers 3
 ```
 
-The suite runs seeds 10000 through 10099 for every backend, robot and task combination. Each episode runs 500 actions with randomized initial conditions and goals, no window, no RGB and no early stopping. **Each combination must pass at least 99 of its 100 attempts.** The three placement tasks also require a final 3D error of at most 1 mm for every successful episode.
+The [acceptance settings](configs/acceptance.py) control the per-group threshold. The suite rounds the required count up using decimal arithmetic. Failed attempts and exceptions remain in the denominator. A missing or incomplete run prevents a group from passing. With the default settings, the suite runs seeds 10000 through 10099 for every backend, robot and task combination. Each episode runs 500 actions with randomized initial conditions and goals, no window, no RGB and no early stopping. **Each combination must pass at least 99 of its 100 attempts.** The three placement tasks also require a final 3D error of at most 1 mm for every successful episode.
 
 Each run creates a new timestamped directory under `.cache\acceptance\`. The top-level `report.md` and `report.json` summarize all attempts. Each group includes seed-named HDF5 and CSV files, an `attempts.jsonl` file with unrounded errors and decisions, and `summary.json` with the success rate, mean, median, P95, maximum error, tolerance violations and failure reasons.
 
@@ -525,18 +588,18 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m ipykernel install --sys-prefix --name maniskill3 --display-name "Python 3.11 (ManiSkill3)"
 ```
 
-In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.11 (ManiSkill3)` as the Jupyter kernel. If this environment already exists, use it directly. The task refactor required no new dependencies or driver changes.
+In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.11 (ManiSkill3)` as the Jupyter kernel. If this environment already exists, use it directly. The configuration refactor required no new dependencies or driver changes.
 
 ### Add a task
 
-1. Create a `BaseTask` subclass in `tasks/single_arm/<id>/` or `tasks/dual_arm/<id>/`. Define an immutable `TaskSpec` with a unique ID, arm count, gripper requirements, environment ID, filename prefix, aliases and release requirements. Implement `_advance(frame)` using physical evidence. Reuse the shared sampler and checks, or override `sample` and `check_history` for task-specific behavior.
+1. Create a `BaseTask` subclass in `tasks/single_arm/<id>/` or `tasks/dual_arm/<id>/`. Define an immutable `TaskSpec` with a unique ID, arm count, gripper requirements, environment ID, filename prefix, aliases and release requirements. Set tunable thresholds in [task.py](configs/task.py). Implement `_advance(frame)` using physical evidence. Reuse the shared sampler and checks, or override `sample` and `check_history` for task-specific behavior.
 2. Import the class in [task_factory.py](tasks/task_factory.py) and add it to the built-in sequence passed to `register_task`. If an existing task already owns the legacy environment selector, use `via_env=False` and select the new task through `--task`. The CLI and acceptance suite read the factory's task list.
 3. Map the ID in `POLICIES` under each supported model's `control_algorithm/single_arm/` or `control_algorithm/dual_arm/`. Reuse an existing policy where possible. Keep new robot motion code in `robotics_model/`. Update an adapter and its `scenes/` package only when the task needs different geometry or contact information.
 4. Extend [task tests](tests/test_tasks.py) for stage order, contact loss, boundary values, independent episodes and inconsistent flags. Add the final-state assertions to [backend tests](tests/test_backends.py). Record and replay each supported combination. Preserve historical schema semantics and run formal acceptance when the success rules change.
 
 ### Add a robot model
 
-1. Define `RobotSpec` in `robotics_model/<id>/robot_config.py` with joint order, dimensions, bases, limits, gripper and TCP. Put model generators under `assets/` and document [asset provenance and licensing](docs/ASSET_LICENSES.md).
+1. Add tunable parameters in `configs/robots/<id>.py`. Define `RobotSpec` in `robotics_model/<id>/robot_config.py` with joint order, dimensions, bases, limits, gripper and TCP. Put model generators under `assets/` and document [asset provenance and licensing](docs/ASSET_LICENSES.md).
 2. Implement single-arm and dual-arm policies under the model's `control_algorithm/`, reusing common kinematics and controllers. Populate `POLICIES` and register the model in [registry.py](robotics_model/common/registry.py). The current state and action layouts assume serial revolute joints and a parallel two-finger gripper.
 3. Supply a MuJoCo MJCF builder and ManiSkill agent and scene support. Check arm count, gripper and task compatibility. Confirm registration with `--list-robots`. Test forward kinematics, Jacobians, drive direction, task outcomes and replay.
 
@@ -554,6 +617,7 @@ In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.1
 
 ### Backend checks
 
+- Add clock, solver and contact settings in [backend.py](configs/backend.py). Keep the SDK setup and physics implementation inside the adapter. Verify the actual timestep and sampling clock.
 - Implement `_reset`, `_advance`, `_read`, `_image` and `_close`. Report version, frequencies and raw state format. Return physical evidence from `_read` and let the base class evaluate the task once per new state. Release simulation and graphics resources on exit.
 - Check `--list-envs` and test `--backend <name>` with one and two arms, a live viewer and headless collection. Verify coordinates, units, grasp evidence, rewards and episode boundaries.
 - Run the [regression tests](#run-the-tests). Verify HDF5, CSV, RGB, historical replay and same-engine reproduction. For formal acceptance, report the success rate separately for every backend, robot and task.
@@ -562,8 +626,8 @@ In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.1
 
 1. Implement the measurement inside each supported adapter or its helper. A depth camera needs a defined viewpoint, depth convention, units and invalid-pixel behavior. A force sensor needs a measurement point, reference frame, sign convention and units. The existing grasp checks use contact forces internally and do not export raw forces.
 2. Extend [BaseSimulationBackend](simulation_backend/backend_interface.py) only when an existing public method cannot supply the measurement. Keep SDK calls inside the backend. Report unsupported configurations explicitly.
-3. Add the enable setting and sampling rule to [sensors.py](data_collection/sensors.py). Reuse [camera configuration](configs/camera.py) for cameras. Associate the sample with the current simulation timestamp and check shape, dtype and valid values. Keep numerical control inputs available when recording is disabled.
-4. Define the storage layout, units, metadata, chunking and compatibility checks in [trajectory.py](data_collection/trajectory.py). Update exporters and readers as needed. Version any change to the existing data contract.
+3. Add the enable setting in [configs/sensors.py](configs/sensors.py) and the sampling rule in [data_collection/sensors.py](data_collection/sensors.py). Reuse [camera configuration](configs/camera.py) for cameras. Associate the sample with the current simulation timestamp and check shape, dtype and valid values. Keep numerical control inputs available when recording is disabled.
+4. Set buffering and compression in [dataset.py](configs/dataset.py). Define the storage layout, units, metadata and compatibility checks in [trajectory.py](data_collection/trajectory.py). Update exporters and readers as needed. Version any change to the existing data contract.
 5. Add [sensor tests](tests/test_sensors.py) for enabled and disabled modes, timing, errors and resets. Run [integration tests](tests/test_backends.py) for each supported backend, including replay and comparisons with the original channels.
 
 Depth, segmentation, wrist and multi-view cameras, force/torque, tactile and IMU streams are future extensions.

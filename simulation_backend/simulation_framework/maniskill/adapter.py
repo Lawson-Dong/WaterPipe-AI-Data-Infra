@@ -6,13 +6,15 @@ import gymnasium as gym
 import numpy as np
 
 from simulation_backend.backend_interface import BaseSimulationBackend
-from simulation_backend.paths import CACHE
+from configs import backend as physics
+from configs.camera import RGB_SIZE, SAPIEN_VIEWER_SIZE
+from configs.paths import CACHE, MPL_CACHE, MS_ASSET_DIR
 from simulation_backend.types import (
     CONTROL, HALF_SIZE, Config, ObjectState, RobotState, SimulationState, Transition,
 )
 
-os.environ.setdefault("MPLCONFIGDIR", str(CACHE / "matplotlib"))
-os.environ.setdefault("MS_ASSET_DIR", str(CACHE / "assets"))
+os.environ.setdefault("MPLCONFIGDIR", str(MPL_CACHE))
+os.environ.setdefault("MS_ASSET_DIR", str(MS_ASSET_DIR))
 
 import mani_skill
 import mani_skill.envs
@@ -74,7 +76,7 @@ class ManiSkillBackend(BaseSimulationBackend):
 
     def __init__(self, config: Config):
         super().__init__(config)
-        torch.set_num_threads(1)
+        torch.set_num_threads(physics.MS_THREADS)
         self._open()
 
     def _open(self) -> None:
@@ -82,25 +84,32 @@ class ManiSkillBackend(BaseSimulationBackend):
         self.preview = None
         self.native = config.renderer == "sapien"
         if self.native:
-            CACHE.mkdir(exist_ok=True)
+            CACHE.mkdir(exist_ok=True, parents=True)
             sapien.render.set_imgui_ini_filename(str(CACHE / "imgui.ini"))
         task_id = config.task_spec.env_id
         if config.arms == 2 and config.task_spec.requires_release:
             task_id = air_handoff.AIR_ID if config.legacy else "PandaDualPlace-v1"
-        options = dict(robot_init_qpos_noise=0.0)
+        elif not config.task_spec.requires_release:
+            task_id = pick_place.PICK_ID if config.arms == 1 else air_handoff.TABLE_ID
+        options = dict(robot_init_qpos_noise=physics.MS_QPOS_NOISE_RAD)
         if config.robot_id == "ur5":
             from .scenes.ur5 import SCENE_ID
             task_id = SCENE_ID
             options = dict(task_name=config.task, arm_count=config.arms)
         elif config.robot_id != "franka_panda":
             raise ValueError(f"No ManiSkill scene for {config.robot_id} / {config.task}")
+        clock = config.clock or physics.MANISKILL_CLOCK
+        scene = dict(gravity=list(physics.MS_GRAVITY_M_S2),
+                     solver_position_iterations=physics.MS_POSITION_ITERATIONS,
+                     solver_velocity_iterations=physics.MS_VELOCITY_ITERATIONS)
         env = gym.make(
             task_id, num_envs=1, **options,
             max_episode_steps=config.steps, obs_mode="state", control_mode=CONTROL,
+            sim_config=dict(sim_freq=clock.simulation_hz, control_freq=clock.control_hz, scene_config=scene),
             sim_backend="cpu", render_backend="cpu" if self.native else "none",
             render_mode=("human" if config.viewer else "rgb_array") if self.native else None,
-            human_render_camera_configs=dict(width=256, height=256, shader_pack="default"),
-            viewer_camera_configs=dict(width=960, height=720),
+            human_render_camera_configs=dict(width=RGB_SIZE[0], height=RGB_SIZE[1], shader_pack="default"),
+            viewer_camera_configs=dict(width=SAPIEN_VIEWER_SIZE[0], height=SAPIEN_VIEWER_SIZE[1]),
         )
         env = CPUGymWrapper(env, ignore_terminations=not (config.legacy and config.stop_on_success))
         self.env = TwoRobotWrapper(env) if config.schema < 3 and config.arms == 2 else env
@@ -118,11 +127,26 @@ class ManiSkillBackend(BaseSimulationBackend):
         self.obs, self.info = self.env.reset(seed=seed)
         if self.config.schema >= 3:
             from .cpu import CPUScene
+            if self.config.robot_id == "franka_panda":
+                self._configure_panda()
             self.cpu = CPUScene(self.task, self.arms, self.spec)
         if self.config.goal_xy is not None:
             # Only the visual goal marker is repositioned.
             goal = self.task.goal_site.pose.p.new_tensor([[*self.config.goal_xy, HALF_SIZE]])
             self.task.goal_site.set_pose(Pose.create_from_pq(goal))
+
+    def _configure_panda(self) -> None:
+        # Use SDK defaults unchanged when they already match the configured pose.
+        for i, arm in enumerate(self.arms):
+            robot = arm.robot
+            home = robot.get_qpos().new_tensor([self.spec.home])
+            if not physics.MS_QPOS_NOISE_RAD and not torch.equal(robot.get_qpos(), home):
+                arm.reset(home)
+            xyz, yaw = self.spec.base(i, self.config.arms == 2)
+            if not np.allclose(_array(robot.pose.p), xyz):
+                robot.set_pose(sapien.Pose(xyz, [np.cos(yaw/2), 0, 0, np.sin(yaw/2)]))
+            if self.spec.open_slide > float(robot.get_qlimits()[0, -1, 1]) + 1e-7:
+                raise ValueError("Configured finger travel exceeds the native Panda joint limit")
 
     def _advance(self, action: np.ndarray) -> None:
         if self.config.schema >= 3:
@@ -138,7 +162,7 @@ class ManiSkillBackend(BaseSimulationBackend):
         arms = tuple(_robot(arm, bool(grip), self.spec.dof) for arm, grip in zip(self.arms, held))
         force = task.scene.get_pairwise_contact_forces(task.cube, task.table_scene.table)
         cube = ObjectState(_array(task.cube.pose.raw_pose), _array(task.goal_site.pose.p),
-                           bool(force[0, 2].abs() > 0.01), bool(task.cube.is_static()[0]))
+                           bool(force[0, 2].abs() > physics.MS_TABLE_FORCE_N), bool(task.cube.is_static()[0]))
         return arms, cube, _array(task.get_state())
 
     def _snapshot(self) -> SimulationState:
@@ -158,7 +182,7 @@ class ManiSkillBackend(BaseSimulationBackend):
             return _array(self.task.render_rgb_array())
         if self.preview is None:
             from .preview import Preview
-            self.preview = Preview(self.task)
+            self.preview = Preview(self.task, viewer=self.config.viewer, rgb=self.config.rgb)
         return self.preview.render()
 
     def render(self, phase: str = "") -> np.ndarray | None:
@@ -170,6 +194,7 @@ class ManiSkillBackend(BaseSimulationBackend):
 
     def metadata(self) -> dict:
         return {**super().metadata(), "mani_skill_version": self.version,
+                "robot_init_qpos_noise": getattr(self.task, "robot_init_qpos_noise", 0.0),
                 "sapien_version": sapien.__version__, "sim_backend": self.task.backend.sim_backend,
                 "robot": ",".join(arm.uid for arm in self.arms)}
 

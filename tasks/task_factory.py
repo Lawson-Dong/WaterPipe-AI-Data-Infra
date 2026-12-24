@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from configs.dataset import SCHEMA_VERSION
+from configs.runtime import DEFAULT_HANDOFF, DEFAULT_TASK
+
 from .dual_arm import TWO_ROBOT_ID
 from .dual_arm.air_handoff import AirHandoff
 from .dual_arm.table import Table
@@ -16,7 +19,6 @@ if TYPE_CHECKING:
     from robotics_model.common.spec import RobotSpec
 
 _REGISTRY: dict[str, type[BaseTask]] = {}
-DEFAULT_TASK = PickPlace.spec.task_id
 
 
 def list_tasks() -> tuple[str, ...]:
@@ -66,8 +68,14 @@ def get_task_spec(name: str) -> TaskSpec:
     return _task_class(name).spec
 
 
-def create_task(task: str, robot: RobotSpec, schema: int = 3) -> BaseTask:
-    return _task_class(task)(robot, schema)
+def create_task(task: str, robot: RobotSpec, schema: int = SCHEMA_VERSION, *,
+                placement_tolerance_m: float | None = None) -> BaseTask:
+    instance = _task_class(task)(robot, schema)
+    if placement_tolerance_m is not None and schema >= 3 and instance.spec.requires_release:
+        from configs.acceptance import validate_tolerance
+        validate_tolerance(placement_tolerance_m)
+        instance.tolerance_m = placement_tolerance_m
+    return instance
 
 
 def sample_scene(task: str, seed: int):
@@ -81,7 +89,7 @@ def resolve_task(env_id: str | None = None, task: str = DEFAULT_TASK,
         raise ValueError(f"--handoff requires --env {TWO_ROBOT_ID}")
     if env_id is None:
         return get_task_spec(task).task_id
-    mode = handoff if handoff is not None else ("air" if env_id == TWO_ROBOT_ID else "none")
+    mode = handoff if handoff is not None else (DEFAULT_HANDOFF if env_id == TWO_ROBOT_ID else "none")
     for cls in _REGISTRY.values():
         spec = cls.spec
         if spec.via_env and spec.env_id == env_id and spec.handoff == mode:
