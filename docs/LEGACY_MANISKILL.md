@@ -1,4 +1,4 @@
-> Historical record of the pre-adapter ManiSkill workspace. Paths, rewards and CLI examples below describe v1. See the [current README](../README.md) for current commands and the [asset inventory](ASSET_LICENSES.md) for usage restrictions.
+> Historical record of the pre-adapter ManiSkill workspace. Paths, rewards and CLI examples below describe v1. See the [current README](../README.md) for current commands, the [task migration guide](TASKS.md) for the active registry and validators, and the [asset inventory](ASSET_LICENSES.md) for usage restrictions.
 
 # ManiSkill 3 | Franka Panda Pick-and-Place and Trajectory Collection
 

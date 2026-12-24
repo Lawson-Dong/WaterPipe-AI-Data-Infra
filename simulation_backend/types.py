@@ -5,21 +5,17 @@ from dataclasses import dataclass
 import numpy as np
 
 from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS
+from tasks import (DEFAULT_TASK, ENV_IDS, FINAL_PLACEMENT_TOLERANCE_M, PLACEMENT_TASKS,
+                   STAGE_TOLERANCE_M, TASKS, TaskSpec, get_task_spec)
+from tasks.common import HALF_SIZE
 
 CONTROL = "pd_joint_delta_pos"
-HALF_SIZE = 0.02
 GOAL_MARKER_RADIUS = 0.025
-STAGE_TOLERANCE_M = 0.025
-FINAL_PLACEMENT_TOLERANCE_M = 0.001
-PLACEMENT_TASKS = ("pick_place", "dual_arm", "air_handoff")
-TASKS = ("pick", "pick_place", "dual_arm", "air_handoff", "table")
-ENV_IDS = {"pick": "PickCube-v1", "pick_place": "PandaPickPlace-v1",
-           **dict.fromkeys(TASKS[2:], "TwoRobotPickCube-v1")}
 
 
 @dataclass(frozen=True)
 class Config:
-    task: str = "pick_place"
+    task: str = DEFAULT_TASK
     steps: int = 200
     stop_on_success: bool = False
     viewer: bool = False
@@ -32,22 +28,32 @@ class Config:
     schema: int = 3
 
     def __post_init__(self):
-        if self.robot_id not in ROBOTS or self.schema not in (1, 2, 3):
-            raise ValueError("Unknown robot or schema")
+        if self.robot_id not in ROBOTS:
+            raise ValueError(f"Unknown robot {self.robot_id!r}. Choose from {tuple(ROBOTS)}")
+        if self.schema not in (1, 2, 3):
+            raise ValueError(f"Unknown schema {self.schema}")
+        if self.renderer not in ("opengl", "sapien"):
+            raise ValueError(f"Unknown renderer {self.renderer!r}")
         if (self.schema < 3 or self.legacy) and self.robot_id != DEFAULT_ROBOT:
             raise ValueError("Historical data requires the original robot")
-        if self.task not in TASKS or self.steps < 1:
-            raise ValueError("Unknown task or invalid horizon")
-
+        spec = get_task_spec(self.task)
+        object.__setattr__(self, "task", spec.task_id)
+        spec.check_robot(ROBOTS[self.robot_id])
+        if self.steps < 1:
+            raise ValueError("Invalid horizon")
         if self.goal_xy is not None:
-            if self.task in ("pick", "table") or self.legacy:
+            if not spec.supports_goal_xy or self.legacy:
                 raise ValueError("Explicit XY requires a tabletop placement task")
             if len(self.goal_xy) != 2 or not np.isfinite(self.goal_xy).all():
                 raise ValueError("Expected finite goal X and Y in metres")
 
     @property
+    def task_spec(self) -> TaskSpec:
+        return get_task_spec(self.task)
+
+    @property
     def arms(self) -> int:
-        return 1 if self.task in ("pick", "pick_place") else 2
+        return self.task_spec.num_arms
 
 
 @dataclass(frozen=True)

@@ -1,30 +1,48 @@
-# WaterPipe AI · 机器人仿真与轨迹采集
+# WaterPipe AI · Robot Simulation and Trajectory Collection
 
-在 Windows 上用一条命令选择 **仿真后端、机器人型号、任务**。支持 ManiSkill 3 和 MuJoCo，支持 Franka Panda 和经典六轴 UR5，覆盖 5 种任务，共 20 种组合。控制器使用仿真状态、几何雅可比和接触反馈生成动作。当前没有训练 RL 或 IL 模型。
+Generate robot manipulation trajectories on Windows with **ManiSkill 3** or **MuJoCo**. Choose a Franka Panda or a classic six-axis UR5 and run any of five single-arm or dual-arm tasks. Each episode produces an HDF5 recording and a CSV table. You can also watch the simulation live and record RGB frames.
 
-## 1. 在 Windows CMD 启动
+Scripted controllers use the simulated state, geometric Jacobians and contact feedback to plan motion. These controllers generate the data directly, without a trained reinforcement learning or imitation learning model.
 
-本机已配置独立的 Python 3.11 虚拟环境。默认使用 ManiSkill、Franka Panda 和单臂放置任务。建议先选 500 步，便于观察动作。
+[Quick start](#quick-start) · [Tasks and controls](#tasks-and-controls) · [Data and replay](#data-and-replay) · [Architecture](#architecture) · [Validation](#validation) · [Development](#development) · [Asset licenses](#asset-licenses)
+
+## Quick start
+
+Open **Windows Command Prompt** in the project directory. The commands below use the local Python 3.11 environment. For a fresh checkout, follow the [environment setup](#environment-setup) first.
 
 ```bat
 cd /d D:\ManiSkill3
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick_place --steps 500 --viewer --rgb
+```
+
+Watch the UR5 pick up the cube, place it at the green target and withdraw. The terminal prints the observation and action dimensions, step logs and output paths. Open `collected_data\data\` for the HDF5 recording or `collected_data\data_csv\` for the matching CSV.
+
+With no arguments, `main.py` runs `maniskill` with `franka_panda` and `pick_place` for 200 steps. It saves numerical data without opening a window. Run any one of the following commands to list the available options or try another combination.
+
+```bat
 .\.venv\Scripts\python.exe main.py --list-robots
 .\.venv\Scripts\python.exe main.py --list-envs
+.\.venv\Scripts\python.exe main.py --backend maniskill --robot franka_panda --task pick_place
+.\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task air_handoff
 .\.venv\Scripts\python.exe main.py --backend maniskill --robot franka_panda --task pick_place --viewer --rgb
 .\.venv\Scripts\python.exe main.py --backend mujoco --robot franka_panda --task air_handoff --steps 500 --viewer --rgb
 .\.venv\Scripts\python.exe main.py --backend maniskill --robot ur5 --task air_handoff --steps 500 --viewer --rgb
 .\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task dual_arm --steps 500 --viewer --rgb
 ```
 
-| 任务 | 动作流程 | 最后一帧的要求 |
-| --- | --- | --- |
-| `pick` | 单臂抓住方块，移动到目标 | 继续夹持，机械臂停稳，距离不超过 25 mm |
-| `pick_place` | 单臂抓取、抬升、搬运、放下、撤离 | 完成放置，误差不超过 1 mm |
-| `dual_arm` | A 在桌面中间放下，B 再次抓起并放至目标 | 完成桌面接力和放置，误差不超过 1 mm |
-| `air_handoff` | A 举起，双方同时夹持，B 独立接管并放下 | 完成空中交接和放置，误差不超过 1 mm |
-| `table` | 兼容旧桌面接力，B 最后仍夹着方块 | 目标可以在空中，保持抓取，距离不超过 25 mm |
+## Tasks and controls
 
-### 指定目标、种子和批量
+| Task ID | What the arms do | Success at the final frame |
+| --- | --- | --- |
+| `pick` | One arm grasps the cube and moves it to the target. | The arm holds the cube within 25 mm of the target and comes to rest. |
+| `pick_place` | One arm lifts the cube, moves it to the target, sets it down and withdraws. | The cube rests on the table within 1 mm of the target after release. |
+| `dual_arm` | A leaves the cube near the middle of the table. B picks it up and places it at the target. | B completes the relay and releases the cube within 1 mm of the target. |
+| `air_handoff` | A lifts the cube. Both arms hold it in the air until B takes over and sets it down. | B completes the airborne transfer and releases the cube within 1 mm of the target. |
+| `table` | A and B perform the legacy tabletop relay. B carries the cube to a target that may be above the table. | B keeps holding the cube within 25 mm of the target and comes to rest. |
+
+Choose **`dual_arm`** when B should put the cube down after the tabletop relay. Choose **`table`** when B should finish with the cube in its gripper.
+
+### Targets, seeds and batches
 
 ```bat
 .\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick --seed 42 --steps 500
@@ -34,11 +52,16 @@ cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe main.py --backend maniskill --robot franka_panda --task dual_arm --steps 500 --stop-on-success --log-every 100
 ```
 
-- `--goal-xy X Y` 用米指定桌面放置目标，适用于三种放下后撤离的任务。方块边长 4 cm，最终中心 Z 为 0.02 m。不可达的目标可能导致失败。
-- 默认单臂初始 XY 位于中心附近各 ±0.1 m。双臂的起点和目标 X 各在 ±0.05 m 内，起点 Y 为 −0.2 至 −0.1 m，目标 Y 为 0.1 至 0.2 m。方块有随机绕 Z 旋转。保留原项目的采样范围和单臂目标避近规则。随机数实现可能不同，同一数字种子不保证不同后端初态相同。
-- 空中交接省略种子时随机取值，其余任务默认 0。多条轨迹的种子依次加 1。默认步数 200。500 步对应 25 秒仿真时间。短轨迹可能来不及完成。默认一直执行至时间上限，`--stop-on-success` 才会在成功时提前结束。
-- `--viewer` 打开实时预览，按 Esc 关闭窗口后采集继续。`--fps` 仅限制显示帧率，默认 10。`--rgb` 保存无文字的彩色帧。无窗口采集可去掉 `--viewer`，纯数值采集再去掉 `--rgb`。离屏 RGB 需要 OpenGL。
-- 旧命令仍可用。`--env`、`--env-id`、`-e` 是任务别名，与 `--task` 二选一。`--handoff table` 选择最后仍保持夹持的旧任务。
+- **Target position.** Use `--goal-xy X Y` in meters for `pick_place`, `dual_arm` or `air_handoff`. The cube is 4 cm across, so its center rests at Z = 0.02 m. A target outside the robot's reach can cause a failed episode.
+- **Green marker.** The center of the green sphere is the target for the cube's center, recorded as `goal_pos`. The cube can hide part of the marker after placement. For `pick` and `table`, the target can be in the air.
+- **Starting poses.** Single-arm scenes sample the initial X and Y within ±0.1 m of the origin. Dual-arm scenes sample both X coordinates within ±0.05 m, starting Y from −0.2 to −0.1 m and target Y from 0.1 to 0.2 m. The cube starts with a random rotation around Z. Single-arm placement retains the original rule for moving a target that starts too close to the cube.
+- **Reproducibility.** Without `--seed`, `air_handoff` chooses a random seed and the other tasks use 0. For `--episodes N`, each successive episode increments the seed by one. Reuse the same backend, model, settings and software versions to reproduce a run. Different backends can generate different initial states for the same seed.
+- **Duration.** The control rate is 20 Hz, so 500 steps represent 25 seconds of simulated time. Short runs can end before the task finishes. The default is to run to the step limit. Use `--stop-on-success` to end on the first successful step.
+- **Display and recording.** `--viewer` opens the live preview. Press Esc to close it while collection continues. `--fps` limits the display rate only and defaults to 10. `--rgb` saves frames without overlays. Omit `--viewer` for headless collection and omit both flags for numerical data only. Offscreen RGB still requires OpenGL.
+
+### Legacy commands
+
+Use one of `--env`, `--env-id` or `-e` in place of `--task`. `PickCube-v1` selects `pick` and `PandaPickPlace-v1` selects `pick_place`. `TwoRobotPickCube-v1` defaults to `air_handoff`. Add `--handoff table` for the legacy relay. The spelling `pick-place` remains an alias for `pick_place`.
 
 ```bat
 .\.venv\Scripts\python.exe main.py --viewer --rgb --steps 500
@@ -49,55 +72,97 @@ cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe main.py --env TwoRobotPickCube-v1 --handoff table --steps 500
 ```
 
-## 2. 文件、回放和质量检查
+## Data and replay
 
-| 路径 | 用途 |
+| Path | Contents |
 | --- | --- |
-| `collected_data\data\` | 正式采集的 HDF5，通常包含一条完整轨迹 |
-| `collected_data\data_csv\` | 同名 CSV，适合用 Excel 或 pandas 打开 |
-| `.cache\acceptance\<批次>\` | 验收的逐条 HDF5、CSV、逐种子记录、分组统计与汇总报告 |
-| `.cache\ur5_visual\` | 本机双臂窗口及 RGB 验证样本 |
-| `.cache\models\` | 根据 UR5 参数生成的 URDF。MuJoCo 的 MJCF 在内存中生成 |
+| `collected_data\data\` | One HDF5 file per episode |
+| `collected_data\data_csv\` | Matching CSV files for Excel or pandas |
+| `.cache\acceptance\<run>\` | Acceptance recordings, per-seed results, group statistics and reports |
+| `.cache\ur5_visual\` | Local samples from dual-arm viewer and RGB checks |
+| `.cache\models\` | Generated UR5 URDF files. MuJoCo builds its MJCF in memory. |
 
-文件名包含后端、机器人、任务前缀、种子和时间戳。`--output-dir` 设置整套输出根目录。单条轨迹可用 `--output` 指定 HDF5 文件名，CSV 仍写入输出根目录的 `data_csv`。写入先使用 `.partial`，验证后改成正式文件名。已有文件及未完成的同名文件均受保护。失败任务照常保存，查看最后一帧的 `success` 判断是否成功。
+The default filename contains the backend, robot ID, task prefix, seed and timestamp. Use `--output-dir` to change the root for both output folders. For a single episode, `--output` sets the HDF5 path. Its CSV still goes into `data_csv` under the output root.
+
+The recorder writes to a `.partial` file and verifies the HDF5 before renaming it. The recorder refuses to overwrite an existing output or partial file. **Failed attempts are saved too.** Check `success[-1]` for the final outcome.
+
+### Record and inspect one episode
+
+The first command uses a fixed filename. Choose a new name for another run.
 
 ```bat
 .\.venv\Scripts\python.exe main.py --backend mujoco --robot ur5 --task pick_place --seed 7 --steps 500 --output-dir .cache\trial --output .cache\trial\data\example.h5
 .\.venv\Scripts\python.exe -m data_collection.quality .cache\trial\data\example.h5
 .\.venv\Scripts\python.exe -m data_collection.replay .cache\trial\data\example.h5
+```
+
+The quality checker reads saved data without loading a simulator. Replay rebuilds the episode using its original backend, robot, task, target, seed and actions. It compares observations, joint states, poses, grasps, rewards, episode boundaries and available native states at every step. Replay checks numerical data only. It leaves RGB frames untouched.
+
+### Work with the default collection
+
+```bat
 .\.venv\Scripts\python.exe -m data_collection.quality collected_data\data
 .\.venv\Scripts\python.exe -m data_collection.replay
 .\.venv\Scripts\python.exe -m data_collection.hdf5_to_csv
 .\.venv\Scripts\python.exe -m jupyterlab data_collection\inspect_episode.ipynb
 ```
 
-无参数的回放器读取正式目录里的全部 HDF5，转换器只补齐缺失的 CSV。质量检查无需加载仿真引擎。回放使用记录的引擎、型号、任务、目标、种子和动作重建物理过程，对比每步观测、关节状态、位姿、抓取、奖励、终止标志和可用的原始状态。回放是数值核验，不比较 RGB 像素。同引擎重放建议保持原 SDK 和模型版本。
+With no paths, the replay command checks every HDF5 file in `collected_data\data\`. The CSV converter fills in missing exports and skips existing files. The notebook lets you explore individual episodes.
 
-### 数据对齐与维度
+### Time alignment
 
-执行 T 步有 **T 个动作、T+1 个状态**。第 0 帧是重置后的状态。`actions[t]` 将 `obs[t]` 推进到 `obs[t+1]`，对应 `rewards[t]` 和 `success[t+1]`。CSV 初始状态行保留，动作、奖励和终止列留空。之后每一行填写抵达该状态的上一条动作。CSV 没有 RGB 和引擎原始状态。Excel 显示井号时可先加宽列。
+An episode with **T actions has T + 1 states**. State 0 comes from `reset`. Action `actions[t]` moves the simulation from `obs[t]` to `obs[t+1]`. Its reward is `rewards[t]`, and its outcome is `success[t+1]`.
 
-| 型号与臂数 | 每帧 qpos 或 qvel 宽度 | 动作宽度 | 观测宽度 | CSV 列数 |
-| --- | ---: | ---: | ---: | ---: |
-| Panda 单臂 | 9 | 8 | 42 | 92 |
-| Panda 双臂 | 18 | 16 | 66 | 151 |
-| UR5 单臂 | 8 | 7 | 40 | 87 |
-| UR5 双臂 | 16 | 14 | 62 | 141 |
-
-| 字段 | 对齐 | 含义 |
+| CSV row | State | Action and reward |
 | --- | --- | --- |
-| `obs` | 状态 | 数值观测。单臂含关节位置和速度、抓取标记、TCP、目标、方块、两个相对位移。双臂按 A、B 先放各臂 qpos 和 qvel，再放两个 TCP、方块、两条 TCP 到方块位移、方块到目标位移 |
-| `qpos`、`qvel` | 状态 | 每臂所有转动关节，然后两个手指滑轨。关节角和角速度为 rad、rad/s，手指为 m、m/s |
-| `tcp_pose`、`cube_pose`、`goal_pos` | 状态 | 每个 TCP 和方块为 7 分量位姿，目标为 3 分量中心位置 |
-| `is_grasped`、`arm_grasped`、`success` | 状态 | 至少一臂抓住、双臂各自的夹持状态、当前任务成功 |
-| `timestamps`、`stage`、`on_table`、`cube_stationary` | 状态 | 仿真秒、任务阶段、桌面支撑、方块静止标志 |
-| `raw_state` | 状态 | ManiSkill 原生场景状态布局，或 MuJoCo 的 `mjSTATE_INTEGRATION`，宽度和精度由引擎决定 |
-| `rgb` | 状态 | 可选 uint8，形状为 (T+1, 256, 256, 3)，RGB 顺序，原点在左上角 |
-| `actions`、`rewards`、`terminated`、`truncated` | 动作 | 归一化动作、结果状态的成功奖励、按成功提前结束、达到时间上限 |
+| 0 | Initial state | Action, reward and termination cells are empty. |
+| 1 | State after the first action | `actions[0]` and `rewards[0]` |
+| T | Final state | `actions[T-1]` and `rewards[T-1]` |
 
-**v3** 在 HDF5 属性中记录 `robot_id`、`robot_model`、`backend`、`backend_version`、`task_name`、`joint_names`、`arm_dof`、`num_arms`、`action_dim`、`observation_dim`、`gripper_type`、`control_mode`、`control_frequency`、`simulation_frequency`、`camera_config`、`placement_tolerance`、`final_position_error`、`seed` 和 `schema_version` 等。为兼容旧命令，`env_id` 仍是历史任务别名。区分机器人和任务应使用 `robot_id` 和 `task_name`。关节名为单臂顺序的 JSON 列表，双臂按 A、B 重复。动作和观测维度为全部机械臂的总宽度。误差及阈值按米保存。1 mm 只约束最终放下物体的三种任务。
+CSV contains one row per state. Use HDF5 for RGB, native simulator state, task stages, table support and the cube's stationary flag. If Excel displays `#####`, widen the column.
 
-历史 v1 缺少版本标记时，默认按 ManiSkill Panda 原生奖励、终止和成功逻辑处理。v2 保留原先的 Panda 接触、阶段与 25 mm 目标判定。读取、验证和回放都不改写旧文件。
+### Dimensions and fields
+
+| Robot | Arms | Width of each of `qpos` and `qvel` | Action width | Observation width | CSV columns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Panda | 1 | 9 | 8 | 42 | 92 |
+| Panda | 2 | 18 | 16 | 66 | 151 |
+| UR5 | 1 | 8 | 7 | 40 | 87 |
+| UR5 | 2 | 16 | 14 | 62 | 141 |
+
+| HDF5 dataset | Samples | Meaning |
+| --- | --- | --- |
+| `obs` | T + 1 | Numerical observation in the order described below |
+| `qpos`, `qvel` | T + 1 | Revolute joints followed by two finger slides per arm. Joint units are rad and rad/s. Finger units are m and m/s. |
+| `tcp_pose`, `cube_pose`, `goal_pos` | T + 1 | Seven values per tool center point (TCP) or cube pose. Three values for the target center. |
+| `is_grasped`, `arm_grasped`, `success` | T + 1 | Any arm holding the cube, per-arm grasp flags in dual-arm scenes, and current task success |
+| `timestamps`, `stage`, `on_table`, `cube_stationary` | T + 1 | Simulated time in seconds, task stage, table support and cube stability |
+| `raw_state` | T + 1 | Native ManiSkill scene state or MuJoCo `mjSTATE_INTEGRATION`. Width and precision depend on the backend. |
+| `rgb` | T + 1 | Optional `uint8` array of shape `(T+1, 256, 256, 3)` in RGB order with a top-left origin |
+| `actions`, `rewards`, `terminated`, `truncated` | T | Normalized commands, next-state rewards, early termination on success and time-limit flags |
+
+For a single arm, `obs` contains joint positions and velocities, the grasp flag, TCP pose, goal position, cube pose, TCP-to-cube displacement and cube-to-goal displacement. For two arms, it contains A's positions and velocities, B's positions and velocities, both TCP poses, the cube pose, both TCP-to-cube displacements and the cube-to-goal displacement.
+
+### HDF5 metadata and compatibility
+
+Schema v3 stores the following attributes, among others.
+
+| Group | Attributes |
+| --- | --- |
+| Episode identity | `schema_version`, `backend`, `backend_version`, `robot_id`, `robot_model`, `task_name`, `env_id`, `seed` |
+| Robot layout | `joint_names`, `arm_dof`, `num_arms`, `action_dim`, `observation_dim`, `gripper_type` |
+| Timing and capture | `control_mode`, `control_frequency`, `simulation_frequency`, `camera_config` |
+| Placement | `placement_tolerance`, `final_position_error`, `goal_override` |
+
+Use `robot_id` and `task_name` to identify an episode. Several tasks share a legacy `env_id` and some share a filename prefix. `joint_names` is a JSON list for one arm. Dual-arm data repeats that order for A, then B. Action and observation widths cover all arms. Position errors and tolerances are in meters. The 1 mm limit applies only to the three tasks that finish with a released cube.
+
+The reader supports v1, v2 and v3. Files without a schema version use v1 rules. Reading, validating and replaying a file preserve the original recording. See [offline validation](#offline-validation) for the evidence available in each version.
+
+**Older MuJoCo RGB recordings may show the green marker at the world origin.** For recordings made before the fix, compare the image with `goal_pos` before training a vision model. If necessary, record a new episode with the same robot, task, seed, step count and target options. Numerical replay cannot detect or repair the old image.
+
+### Read transitions in Python
+
+After recording at least one episode in the default directory, run this from the project root to inspect the most recently modified file.
 
 ```python
 from pathlib import Path
@@ -113,45 +178,73 @@ with h5py.File(path, "r") as h:
     print(h["tcp_pose"][-1], h["cube_pose"][-1], bool(h["success"][-1]))
 ```
 
-## 3. 架构与模块
+## Architecture
 
-### 仿真框架与物理引擎
+### Four core modules
 
-分类依据是 **WaterPipe 直接调用哪一层软件**。同一物理引擎可以被不同框架使用，目录按适配器实际调用的接口划分。命令行只需指定 `--backend maniskill` 或 `--backend mujoco`。
-
-| 类别 | 适配器的职责 | 当前实现 |
+| Module | Responsibility | Main inputs and outputs |
 | --- | --- | --- |
-| 仿真框架（Simulation Framework） | 复用框架提供的机器人、任务注册、环境生命周期和场景管理，转换多智能体动作、观测与接触信息 | [ManiSkill 3](simulation_backend/simulation_framework/maniskill/adapter.py) 通过 Gym 创建任务，底层使用 SAPIEN 和 PhysX。v3 的 [CPUScene](simulation_backend/simulation_framework/maniskill/cpu.py) 在框架场景内推进位置驱动、读取接触冲量和状态，v1/v2 保留 Gym 步进 |
-| 通用物理引擎（Physics Engine） | 直接用物理引擎 SDK 建立场景、配置执行器、推进物理步、读取约束力和原始状态 | [MuJoCo](simulation_backend/physics_engine/mujoco/adapter.py) 的[桌面场景](simulation_backend/physics_engine/mujoco/scenes/tabletop.py) 按型号加载 `robotics_model.<robot_id>.assets.mjcf`，使用原生位置执行器和 `mj_step` |
+| [simulation_backend](simulation_backend/backend_interface.py) | Run the simulation | Build the scene, execute actions and return joint states, object poses, contacts, support and camera frames. |
+| [robotics_model](robotics_model/common/registry.py) | Decide how the robot moves | Use the model, task specification and physical state to plan motion, solve inverse kinematics and control the gripper. |
+| [tasks](tasks/task_interface.py) | Define and evaluate the task | Sample goals, track observed progress, evaluate success or failure and independently validate recorded trajectories. |
+| [data_collection](data_collection/runner.py) | Collect and inspect data | Run episodes, write HDF5 and RGB, export CSV, replay actions and aggregate quality metrics. |
 
 ```mermaid
 flowchart TB
-    Main["main.py"] --> Runner["data_collection.runner · 采集调度"]
-    Runner --> Registry["robotics_model.common.registry · 选择型号和策略"]
-    Registry --> Policy["Panda / UR5 · 单臂和双臂策略"]
-    Policy --> Motion["robotics_model.common · 逆运动学和运动规划"]
-    Motion -->|读取状态并计算动作| API["BaseSimulationBackend · 统一接口"]
-    Runner -->|reset / step / render| API
-    Runner --> Factory["backend_factory.create_backend"]
-    subgraph Backend["simulation_backend"]
-        Factory -->|maniskill| MS["simulation_framework / maniskill"]
-        Factory -->|mujoco| MJ["physics_engine / mujoco"]
-        MS -.->|实现| API
-        MJ -.->|实现| API
-        API --> Shared["types / tasks / window · 状态、任务判定和窗口"]
+    Main["main.py"] --> Run
+    subgraph Pipeline["data_collection"]
+        Run["runner · CLI and episode loop"]
+        Record["trajectory · HDF5 and RGB"]
+        Review["validation and quality"]
+        Replay["replay · same backend"]
+        Run --> Record
+        Record --> Review
+        Record --> Replay
+        Record --> CSV["hdf5_to_csv"]
     end
-    MS --> Framework["ManiSkill 3 · SAPIEN / PhysX"]
-    MJ --> Engine["MuJoCo SDK"]
-    MS --> Assets["robotics_model · 型号配置和模型资产"]
-    MJ --> Assets
-    Runner --> Record["trajectory · HDF5 v3"]
-    Record --> CSV["CSV 导出"]
-    Record --> Quality["校验与质量评估"]
-    Record --> Replay["同后端回放"]
+    subgraph Tasks["tasks"]
+        TaskFactory["task_factory · resolve IDs and create tasks"]
+        Task["BaseTask · single-arm and dual-arm rules"]
+        TaskFactory --> Task
+        Task --> Rules["Sampling, physical evidence and tolerances"]
+    end
+    subgraph Robots["robotics_model"]
+        Registry["registry · robot and policy selection"]
+        Registry --> Controller["Motion planning, IK and gripper control"]
+        Models["RobotSpec and model assets"]
+    end
+    subgraph Backend["simulation_backend"]
+        Factory["backend_factory · backend selection"]
+        Factory --> MS["simulation_framework / maniskill"]
+        Factory --> MJ["physics_engine / mujoco"]
+        MS -.->|implements| API["BaseSimulationBackend"]
+        MJ -.->|implements| API
+    end
+    Run -->|task name| TaskFactory
+    Run --> Registry
+    Registry -->|arm count and gripper requirements| TaskFactory
+    Run --> Factory
+    Controller -->|read state and stage| API
+    Controller -->|actions| Run
+    Run -->|reset / step / render| API
+    API -->|new task per episode| TaskFactory
+    API -->|evaluate each new state once| Task
+    Review -->|reconstruct from recorded evidence| Task
     Replay --> Factory
+    MS --> Models
+    MJ --> Models
 ```
 
-### 项目目录
+### Simulation frameworks and physics engines
+
+The adapter's direct dependency determines where it lives. A framework may use a physics engine internally. Both adapter types expose the same Python interface and use the same `--backend` flag.
+
+| Backend | Adapter | How it runs |
+| --- | --- | --- |
+| `maniskill` | [Simulation framework](simulation_backend/simulation_framework/maniskill/adapter.py) | ManiSkill 3 creates Gymnasium environments and manages robots, scenes and multi-agent actions with SAPIEN and PhysX. In v3, [CPUScene](simulation_backend/simulation_framework/maniskill/cpu.py) advances the drives and reads contact impulses and state. Legacy v1 and v2 episodes retain Gym stepping. |
+| `mujoco` | [Physics engine](simulation_backend/physics_engine/mujoco/adapter.py) | The [tabletop scene](simulation_backend/physics_engine/mujoco/scenes/tabletop.py) loads `robotics_model.<robot_id>.assets.mjcf`. The adapter configures position actuators, advances the simulation with `mj_step` and reads contact forces and native state. |
+
+### Project layout
 
 ```text
 ManiSkill3/
@@ -179,41 +272,95 @@ ManiSkill3/
 │       ├── assets/   geometry.py   mjcf.py   urdf.py
 │       ├── robot_config.py
 │       └── control_algorithm/   single_arm/   dual_arm/
+├── tasks/
+│   ├── __init__.py   task_interface.py   task_factory.py
+│   ├── common/   __init__.py   sampling.py   validation.py
+│   ├── single_arm/
+│   │   ├── pick/
+│   │   └── pick_place/
+│   └── dual_arm/
+│       ├── tabletop_relay/   (task ID dual_arm)
+│       ├── air_handoff/
+│       └── table/
 ├── data_collection/
 │   ├── runner.py   trajectory.py   validation.py   quality.py
 │   └── replay.py   hdf5_to_csv.py   inspect_episode.ipynb
 ├── collected_data/   data/   data_csv/
 ├── configs/   camera.py
-├── tests/   test_backends.py   test_kinematics.py   acceptance.py
-├── docs/   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
+├── tests/   test_tasks.py   test_backends.py   test_kinematics.py   acceptance.py
+├── docs/   TASKS.md   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
 ├── LICENSE
 ├── README.md
 └── requirements.txt
 ```
 
-### 接口、工厂与依赖关系
+Each task package keeps its implementation in `__init__.py`. The [task migration guide](docs/TASKS.md) provides the full source tree, a file-by-file migration map and detailed test results in Chinese.
 
-- [统一工厂](simulation_backend/backend_factory.py) 的 `BACKENDS` 按顺序注册 `maniskill` 和 `mujoco`。每项保存相对 `simulation_backend` 的模块路径和类名。`create_backend` 通过 `import_module` 加载选中的适配器。只导入公共 API、列出任务或离线检查数据时不会加载仿真 SDK。
-- 启动 ManiSkill 后，本机安装的 `pytorch_kinematics.mjcf` 会间接导入 `mujoco`。这条依赖链来自 ManiSkill 自身。此时 WaterPipe 只实例化 ManiSkill 适配器，物理计算仍由 PhysX 完成。
-- [公共接口](simulation_backend/backend_interface.py) 管理控制时钟、重置、步进、状态读取、渲染和关闭。[统一类型](simulation_backend/types.py) 定义配置、机器人状态、物体状态和动作结果。[任务判定](simulation_backend/tasks.py) 独立于适配器。两个后端只在重置时初始化自由方块。
-- [共享路径](simulation_backend/paths.py) 以项目根目录定位 `.cache/`。ManiSkill 默认使用其中的 `assets/`、`matplotlib/` 和 `models/`，原生查看器使用 `imgui.ini`。已有的 `MS_ASSET_DIR` 和 `MPLCONFIGDIR` 设置优先。更换运行目录不会改变默认缓存位置。
-- [机器人注册表](robotics_model/common/registry.py) 用 `ROBOTS` 查找型号参数，`policy_for` 按型号和任务加载策略。适配器读取模型配置和资产。控制算法从公共接口获取状态，返回动作给采集模块执行。控制和采集代码均无需判断后端分类。
-- **型号及算法**。型号配置定义关节顺序、限位、初始姿态、基座、TCP、夹爪和动作尺度。共享策略根据方块朝向选取夹持面，通过阻尼最小二乘法跟踪目标。模型策略分别设置阻尼、避让位置、下放和松爪过程。控制算法不导入仿真 SDK。
-- **UR5**。采用 [Universal Robots 经典 UR5 的标准 DH 参数](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/)，肩高 89.159 mm，两段臂长 425 和 392.25 mm，腕部偏移 109.15、94.65、82.3 mm。URDF 与 MJCF 共用关节坐标和几何定义。自制平行夹爪最大开口 80 mm，法兰到 TCP 为 103.4 mm。UR5e 的几何参数未使用。
-- **数据采集**。每条轨迹分批写入、完整性核验、独立评估、CSV 导出。HDF5 保留底层状态。训练、清洗、去重和客户交付尚未实现。
+### Interfaces and dependencies
 
-### 接口与成功条件
+- The [backend factory](simulation_backend/backend_factory.py) registers module paths and adapter classes in `BACKENDS`. `create_backend` imports the selected adapter on demand. Importing the public API, listing tasks and checking saved data work without loading either simulator SDK.
+- On the tested installation, ManiSkill indirectly imports `mujoco` through `pytorch_kinematics.mjcf`. When you select ManiSkill, WaterPipe creates only the ManiSkill adapter and PhysX handles the simulation.
+- [BaseSimulationBackend](simulation_backend/backend_interface.py) manages the clock, reset, stepping, state access, rendering and cleanup. [Shared types](simulation_backend/types.py) define configuration, robot and object state, and transitions. Both backends initialize the free cube at reset. Contacts and physics determine its subsequent motion.
+- [Shared paths](simulation_backend/paths.py) resolve `.cache/` relative to the project root. ManiSkill uses `assets/`, `matplotlib/`, `models/` and the native viewer's `imgui.ini` there. Existing `MS_ASSET_DIR` and `MPLCONFIGDIR` settings take precedence.
+- The [robot registry](robotics_model/common/registry.py) looks up model parameters in `ROBOTS`. `policy_for` selects a controller by model, task and arm count. Controllers read the shared state and return actions to the collection loop. They have no direct simulator SDK dependency.
+- Robot configurations define joint order, limits, home pose, bases, TCP, gripper and action scales. Shared controllers choose grasp faces from cube orientation and track targets with damped least squares. Model-specific policies tune damping, clearance, lowering and release.
+- The [classic UR5 DH parameters](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/) give a shoulder height of 89.159 mm, link lengths of 425 and 392.25 mm, and wrist offsets of 109.15, 94.65 and 82.3 mm. URDF and MJCF share the classic UR5 joint frames and geometry. The custom parallel gripper opens to 80 mm and places the TCP 103.4 mm from the flange. These dimensions apply to the classic UR5 only.
+- The collection layer writes episodes in chunks, checks integrity, evaluates each trajectory and exports CSV. HDF5 retains the native simulator state. Training, dataset curation, deduplication and customer delivery remain outside the current implementation.
 
-右手世界坐标系，桌面 Z=0，Z 向上，A 位于负 Y 一侧，B 位于正 Y 一侧。位姿为 `[x,y,z,qw,qx,qy,qz]`。控制频率为 20 Hz，ManiSkill 物理频率 100 Hz，MuJoCo 500 Hz。两者分别推进 5 或 25 个物理步。
+### Task factory and lifecycle
 
-每臂的动作先给所有转动关节的归一化增量，再给一个绝对开合命令。当前两个型号每关节最多增减 0.1 rad。夹爪 −1 闭合、+1 张开。单指驱动目标为 `0.015 + 0.025 × u` 米。实际滑轨位置约为 0 至 0.04 米。ManiSkill 检查两侧手指分别达到 0.5 N 和开合方向约束，MuJoCo 检查两侧指垫的有效法向载荷。
+The [task factory](tasks/task_factory.py) is the single registry for task classes. `list_tasks()` returns their IDs in registration order. `resolve_task` handles CLI names and legacy environment selectors. `get_task_spec` returns an immutable `TaskSpec` with the arm count, required gripper, goal type, release requirement, filename prefix, aliases and custom target support.
 
-1. 绿色目标球的显示半径由 `GOAL_MARKER_RADIUS` 控制。搬运、接触和交接阶段使用原来的 `STAGE_TOLERANCE_M = 0.025` 等阶段条件。两者与最终精度相互独立。
-2. 单臂放置需夹持抬升至少 6 cm。桌面接力要求 A 持物抬升、在中间区域落桌松开，B 再取。空中交接需要 A 独立举起、两臂连续至少两个控制帧共同夹持、B 独立接管。这三段方块中心都须高于桌面 10 cm。中途丢失接触会按阶段规则重置。B 持物落桌后才松手。
-3. 三种最终放置任务还要求方块受到桌面支撑、已释放、夹爪打开、末端撤离，方块和机械臂停稳。最终按未舍入的 `np.linalg.norm(cube_xyz - goal_xyz)` 与 `FINAL_PLACEMENT_TOLERANCE_M = 0.001` 比较。例如 B 夹持触桌时偏 5 mm 可以进入松爪阶段，结束时仍偏 5 mm 就失败。平均值不能抵消失败样本。
-4. v2/v3 每步奖励是下一状态的成功标记，成功为 1，否则 0。达到上限和首次成功恰好同一步时，两个终止标记可以同时为真。
+```python
+from tasks import create_task, get_task_spec, list_tasks, resolve_task
+from robotics_model.common.registry import ROBOTS
 
-### 在 Python 里调用
+print(list_tasks())
+name = resolve_task(task="pick-place")
+spec = get_task_spec(name)
+print(spec.num_arms, spec.goal_type, spec.tolerance(schema=3))
+task = create_task(name, ROBOTS["ur5"])
+initial_pose, target = task.sample(seed=42)
+print(initial_pose, target)
+```
+
+`Config` checks the model, gripper and requested target. The registry and adapters report unsupported combinations or missing policies. Unknown task names raise an error.
+
+Each `env.reset()` creates a fresh task instance. The backend calls `evaluate` once for the initial state and once after each control step. Queries such as `get_state()`, camera reads, logging and metadata access leave the counters unchanged.
+
+`env.progress.goal` holds a copy of the actual episode target. `env.progress.metrics()` returns the stage, success and failure flags, position error in meters and shared-grasp frame count. An unfinished task can continue until the step limit, when an unsuccessful episode receives the failure flag.
+
+**Task stage** (`stage`) records what the simulation has confirmed. **Control phase** (`phase`) describes the motion the controller is attempting. During an airborne transfer, the controller can start closing B's fingers before both arms have a firm grasp. Stage 2 requires two consecutive control frames with both arms holding the cube at the required height.
+
+| Task | Stage progression |
+| --- | --- |
+| [pick](tasks/single_arm/pick/__init__.py) | Stage stays at 0. The arm must reach the goal while grasping the cube and come to rest. |
+| [pick_place](tasks/single_arm/pick_place/__init__.py) | A lift while grasping the cube moves the task directly from 0 to 4. Placement still requires support, accuracy, release, retreat and stability. |
+| [dual_arm](tasks/dual_arm/tabletop_relay/__init__.py) | 0 start → 1 A lifts → 2 A releases near the table center → 3 B lifts → 4 B touches down near the goal while holding the cube. B then releases and withdraws. |
+| [air_handoff](tasks/dual_arm/air_handoff/__init__.py) | 0 start → 1 A lifts alone → 2 sustained shared grasp → 3 B takes over alone → 4 B touches down at the goal. Losing required contact during the transfer resets progress. |
+| [table](tasks/dual_arm/table/__init__.py) | In v3, stages 1 and 2 follow the tabletop relay. B's grasp is enough for stage 3. Contact with the table near the goal can advance to 4. B must still hold the cube at the end. |
+
+The [procedural sampler](tasks/common/sampling.py) preserves the original random draw order. MuJoCo uses the episode seed directly. ManiSkill uses native Panda initialization and its scene extensions, while UR5 uses the framework's episode seed. The old `simulation_backend/tasks.py`, `simulation_backend/sampling.py` and `robotics_model/common/environment.py` paths remain available for compatibility.
+
+### Physical conventions and success criteria
+
+The world frame is right-handed with Z up and the tabletop at Z = 0. In dual-arm scenes, A is on the negative Y side and B on the positive Y side. Poses follow `[x, y, z, qw, qx, qy, qz]`. Lengths use meters and angles use radians.
+
+| Backend | Control frequency | Physics frequency | Physics steps per action |
+| --- | ---: | ---: | ---: |
+| ManiSkill | 20 Hz | 100 Hz | 5 |
+| MuJoCo | 20 Hz | 500 Hz | 25 |
+
+Each arm receives one normalized delta per revolute joint followed by an absolute gripper command. Both models limit the change to ±0.1 rad per joint per action. The gripper command `u` ranges from −1 (closed) to +1 (open). Each finger's drive target is `0.015 + 0.025 * u` meters. The physical slide travels roughly 0 to 0.04 m. ManiSkill checks a minimum force of 0.5 N per finger and its direction. MuJoCo checks positive normal load above 0.01 N on both finger pads.
+
+1. **Marker and intermediate checks.** `GOAL_MARKER_RADIUS` controls the green sphere's appearance. Transfer stages use `STAGE_TOLERANCE_M = 0.025` where a near-goal check applies. Neither value sets the final placement tolerance.
+2. **Transfer evidence.** Single-arm placement requires at least 6 cm of lift while holding the cube. A tabletop relay requires A to lift and release near the middle of the table before B takes over. In an airborne relay the cube center must stay above 10 cm for A's solo lift, at least two consecutive frames of shared grasp and B's solo takeover. B must reach the table while still holding the cube before releasing.
+3. **Final placement.** For `pick_place`, `dual_arm` and `air_handoff`, the table must support the cube. The grippers must release and open, the arms must withdraw, and the cube and arms must settle. The unrounded 3D distance `np.linalg.norm(cube_xyz - goal_xyz)` must be at most `FINAL_PLACEMENT_TOLERANCE_M = 0.001` m. A 5 mm error can allow B to start releasing at touchdown. A 5 mm final error fails the task.
+4. **Rewards and episode boundaries.** In v2 and v3, the reward is 1 if the resulting state is successful and 0 otherwise. With `--stop-on-success`, both `terminated` and `truncated` can be true when success first occurs at the step limit.
+
+### Python API
+
+This example runs an episode in memory. Use `main.py` for automatic HDF5 recording and CSV export.
 
 ```python
 from simulation_backend import Config, create_backend
@@ -232,32 +379,74 @@ with create_backend("mujoco", config) as env:
     print(env.get_camera_data().shape)
 ```
 
-`get_robot_state(0)` 读取 A，双臂时 `get_robot_state(1)` 读取 B。`render()` 负责实时预览，`get_camera_data()` 返回干净 RGB。上下文管理器调用 `close()` 释放物理场景和图形资源。
+`get_robot_state(0)` returns A. In a dual-arm scene, `get_robot_state(1)` returns B. Use `viewer=True` and call `render()` for live display. `get_camera_data()` returns an RGB image without overlays. The context manager calls `close()` to release simulation and rendering resources.
 
-## 4. 开发环境与验收
+## Validation
 
-[目录分层前的历史验收报告](docs/ACCEPTANCE.md)记录了当时的完整复验，20/20 组通过，2000/2000 条成功，三种桌面放置任务的最大末帧误差为 0.317052 mm。本次迁移使用回归测试和历史轨迹对照检查兼容性，未重新执行 2,000 条正式验收。
+### Offline validation
 
-本机为 Windows 11、Intel Core i5-13420H、Intel UHD 核显。现有虚拟环境包含 Python 3.11.15、ManiSkill 3.0.1、SAPIEN 3.0.3、MuJoCo 3.3.7、PyTorch 2.9.1 CPU 和 NumPy 1.26.4。无需 CUDA。本次没有更改虚拟环境或驱动。VS Code 解释器为 `.venv\Scripts\python.exe`，Jupyter 内核为 `Python 3.11 (ManiSkill3)`。
+[Trajectory checks](data_collection/trajectory.py) cover fields, dimensions, timestamps, rewards and episode boundaries. The [data reader](data_collection/validation.py) passes the recorded evidence and flags to the [task validator](tasks/common/validation.py). A separate task instance reconstructs progress without changing the running episode or loading a simulator SDK.
+
+| Schema | What the validator can establish |
+| --- | --- |
+| v3 | Rebuilds each stage and success flag from grasps, joint positions and speeds, TCP poses, cube and goal positions, table support and cube stability. It checks transfer order and rejects inconsistent stage or success flags. |
+| v2 | Preserves the historical Panda contacts, stages, 25 mm target tolerance and hold rules. The file omits the stationary flag, so some unsuccessful placement frames require same-backend replay for a full check. |
+| v1 | Uses original ManiSkill Panda Gym success, rewards and termination during replay. Offline checks use available position, release, retreat and transfer evidence. Missing table support and object velocity cannot be reconstructed from these files. A dual-arm v1 file without a `handoff` attribute defaults to `table`. |
+
+### Task refactor results
+
+The local CPU regression on December 24, 2026 covered all **20 combinations** of two backends, two robot models and five tasks. Each combination ran once with seed 0 for 200 actions. All 20 episodes succeeded and passed same-backend replay. The maximum final error across the 12 episodes that required release was **0.948279 mm** for MuJoCo, UR5 and `dual_arm`.
+
+| Check | Recorded result |
+| --- | --- |
+| Automated tests | 19 passed, 0 skipped. The suite included 9 task tests, 8 backend tests and 2 kinematics and accuracy tests. |
+| Batch collection | All 8 additional episodes with a custom goal and seeds 41 and 42 succeeded and stopped early. |
+| Replay | 36 episodes passed, including 20 standard runs, 8 batch runs, 4 v1 files and 4 v2 files. |
+| Before and after the refactor | All 28 pairs had identical HDF5 attributes, dataset layouts and values, plus byte-for-byte identical CSVs. All 16 pairs with RGB matched pixel for pixel. |
+| Live OpenGL previews | ManiSkill Panda `pick_place` and MuJoCo UR5 `air_handoff` each displayed 201 frames and saved 200 actions. |
+| Rule and sampling checks | 515 procedural samples and 30,000 synthetic state transitions matched the previous implementation. |
+| Read-only archive review | All 2,013 historical results matched the original outcomes, errors and failure reasons, including 13 earlier failures. |
+
+See the [task migration report](docs/TASKS.md#%E6%9C%AC%E6%AC%A1%E9%AA%8C%E8%AF%81%E8%8C%83%E5%9B%B4) for the per-combination measurements. The refactor did not rerun the full 2,000-episode acceptance suite. One run per combination cannot establish a 99% success rate. The [historical acceptance report](docs/ACCEPTANCE.md) covers an earlier version.
+
+### Run the tests
 
 ```bat
 cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest tests.test_tasks -v
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The tests cover task registration and aliases, sampling, compatibility, episode isolation, one update per state, relay outcomes and inconsistent recordings. Physics and kinematics checks cover independent DH forward kinematics and Jacobians, the 1 mm boundary, drive direction, failed grasps, RGB, CSV, alignment, overwrite protection and resource cleanup. The MuJoCo tests compare the rendered marker with sampled and explicit targets across resets. The historical replay test skips when no legacy files are available.
+
+### Formal acceptance
+
+Run the [acceptance suite](tests/acceptance.py) separately. Allow several GB of free disk space. Use `--workers 1` if memory is limited.
+
+```bat
 set OPENBLAS_NUM_THREADS=1
 set OMP_NUM_THREADS=1
 .\.venv\Scripts\python.exe -m tests.acceptance --workers 3
 ```
 
-完整验收需要时间和数 GB 磁盘空间。内存不足时可用 `--workers 1`。每次生成新的时间戳目录，不覆盖旧批次。各组合分别使用种子 10000–10099，执行 500 步，默认随机初始状态和目标，无窗口、无 RGB、无提前终止。每个组合单独达到 99/100 才通过。报告包含每组平均、中位、P95、最大误差、超差次数和失败原因，汇总使用全部轨迹。
+The suite runs seeds 10000 through 10099 for every backend, robot and task combination. Each episode runs 500 actions with randomized initial conditions and goals, no window, no RGB and no early stopping. **Each combination must pass at least 99 of its 100 attempts.** The three placement tasks also require a final 3D error of at most 1 mm for every successful episode.
 
-- `.cache\acceptance\<批次>\report.md` 和 `report.json` 保存全量统计。每个组合的 `attempts.jsonl` 保存未舍入误差与逐条判定，`summary.json` 保存分组汇总。每条 HDF5 和 CSV 均按种子命名。
-- 9 组集成测试包括独立标准 DH 正解与雅可比对照、1 mm 边界、驱动方向、抓取失败、RGB、CSV、时间对齐、防覆盖、资源关闭、历史数据和 v3 回放。无本地历史文件时历史测试被标记为跳过。
-- 本机曾在原生 SAPIEN Vulkan 渲染中遇到 `vk::Device::allocateDescriptorSetsUnique: ErrorOutOfPoolMemory`。默认使用 ModernGL 预览真实姿态，保留 `--renderer sapien` 供兼容测试。可选 Pinocchio 缺失警告不影响自有逆运动学。
-- 机械臂几何、惯量、摩擦和驱动均为仿真近似，同臂自碰撞有过滤。没有验证真机、跨设备精确复现、长期内存泄漏或任意目标可达性。验收覆盖指定的一组确定性初始条件。
-- 商用前请核对 [资产来源与许可](docs/ASSET_LICENSES.md)。[ManiSkill 官方说明](https://github.com/mani-skill/ManiSkill#license)中资产适用 CC BY-NC 4.0。现有 Panda 网格和桌面缺少单独的商业授权确认。UR5 使用自主几何与程序化场景。软件许可不自动覆盖全部商业数据产品。[旧版工作记录](docs/LEGACY_MANISKILL.md)供查看历史测试。
+Each run creates a new timestamped directory under `.cache\acceptance\`. The top-level `report.md` and `report.json` summarize all attempts. Each group includes seed-named HDF5 and CSV files, an `attempts.jsonl` file with unrounded errors and decisions, and `summary.json` with the success rate, mean, median, P95, maximum error, tolerance violations and failure reasons.
 
-仅在全新副本中重建环境时，使用已安装的 Python 3.11 和 [依赖清单](requirements.txt)。
+### Known limitations
+
+- The default ModernGL preview draws the simulated poses. The optional `--renderer sapien` path previously raised `vk::Device::allocateDescriptorSetsUnique: ErrorOutOfPoolMemory` on this Windows machine. The task refactor tested the default viewer only. The optional Pinocchio warning does not affect the project's own inverse kinematics.
+- Robot geometry, inertia, friction and actuators are approximations. The simulator filters some collisions within each arm. Physical hardware performance, exact cross-device reproduction, long-term memory use and arbitrary goal reachability remain unverified. Acceptance results apply to the specified seeds and conditions.
+- See the [legacy ManiSkill notes](docs/LEGACY_MANISKILL.md) for earlier tests and the v1 workflow.
+
+## Development
+
+### Environment setup
+
+The tested machine runs Windows 11 on an Intel Core i5-13420H with Intel UHD integrated graphics. The local environment uses Python 3.11.15, ManiSkill 3.0.1, SAPIEN 3.0.3, MuJoCo 3.3.7, PyTorch 2.9.1 CPU and NumPy 1.26.4. CPU simulation works without CUDA.
+
+For a fresh checkout, open CMD in the project root with Python 3.11 installed. Create the virtual environment, install the [pinned dependencies](requirements.txt) and register the notebook kernel inside that environment.
 
 ```bat
 py -3.11 -m venv .venv
@@ -265,29 +454,43 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m ipykernel install --sys-prefix --name maniskill3 --display-name "Python 3.11 (ManiSkill3)"
 ```
 
-## 5. 如何继续扩展
+In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.11 (ManiSkill3)` as the Jupyter kernel. If this environment already exists, use it directly. The task refactor required no new dependencies or driver changes.
 
-### 新增仿真框架
+### Add a task
 
-1. 在 `simulation_backend/simulation_framework/<name>/` 新建包和 `adapter.py`，将框架专用任务、Agent 和环境注册放在该包的 `scenes/`。框架 SDK 在适配器加载时才导入。
-2. 继承 `BaseSimulationBackend`，通过框架创建、重置和关闭环境。将策略动作转成框架的单臂或多智能体动作，把批次观测、接触、时间和相机帧转成统一格式。可参照 [ManiSkill 适配器](simulation_backend/simulation_framework/maniskill/adapter.py)。
-3. 在唯一的 `BACKENDS` 末尾追加 `"<name>": ("simulation_framework.<name>.adapter", "ExampleBackend")`，再执行下方的联合检查。
+1. Create a `BaseTask` subclass in `tasks/single_arm/<id>/` or `tasks/dual_arm/<id>/`. Define an immutable `TaskSpec` with a unique ID, arm count, gripper requirements, environment ID, filename prefix, aliases and release requirements. Implement `_advance(frame)` using physical evidence. Reuse the shared sampler and checks, or override `sample` and `check_history` for task-specific behavior.
+2. Import the class in [task_factory.py](tasks/task_factory.py) and add it to the built-in sequence passed to `register_task`. If an existing task already owns the legacy environment selector, use `via_env=False` and select the new task through `--task`. The CLI and acceptance suite read the factory's task list.
+3. Map the ID in `POLICIES` under each supported model's `control_algorithm/single_arm/` or `control_algorithm/dual_arm/`. Reuse an existing policy where possible. Keep new robot motion code in `robotics_model/`. Update an adapter and its `scenes/` package only when the task needs different geometry or contact information.
+4. Extend [task tests](tests/test_tasks.py) for stage order, contact loss, boundary values, independent episodes and inconsistent flags. Add the final-state assertions to [backend tests](tests/test_backends.py). Record and replay each supported combination. Preserve historical schema semantics and run formal acceptance when the success rules change.
 
-### 新增通用物理引擎
+### Add a robot model
 
-1. 在 `simulation_backend/physics_engine/<name>/` 新建包和 `adapter.py`，在 `scenes/` 搭建桌面、方块、相机和执行器。按 `RobotSpec` 选择 `robotics_model/<id>/assets/` 下的模型生成器。
-2. 继承同一个 `BaseSimulationBackend`，按引擎物理频率和控制频率换算子步，将动作转为原生驱动指令，读取关节、TCP、雅可比、接触力与原始状态。可参照 [MuJoCo 适配器](simulation_backend/physics_engine/mujoco/adapter.py)。
-3. 在 `BACKENDS` 末尾追加 `"<name>": ("physics_engine.<name>.adapter", "ExampleBackend")`。保留已有注册顺序，批量验收会按注册顺序分组。
+1. Define `RobotSpec` in `robotics_model/<id>/robot_config.py` with joint order, dimensions, bases, limits, gripper and TCP. Put model generators under `assets/` and document [asset provenance and licensing](docs/ASSET_LICENSES.md).
+2. Implement single-arm and dual-arm policies under the model's `control_algorithm/`, reusing common kinematics and controllers. Populate `POLICIES` and register the model in [registry.py](robotics_model/common/registry.py). The current state and action layouts assume serial revolute joints and a parallel two-finger gripper.
+3. Supply a MuJoCo MJCF builder and ManiSkill agent and scene support. Check arm count, gripper and task compatibility. Confirm registration with `--list-robots`. Test forward kinematics, Jacobians, drive direction, task outcomes and replay.
 
-### 两类后端的联合检查
+### Add a simulation framework
 
-- 实现 `_reset`、`_advance`、`_read`、`_image`、`_close`，提供版本、频率和原始状态格式。确保上下文退出时释放仿真及渲染资源。
-- 用 `--list-envs` 检查注册，使用 `--backend <name>` 测试单臂、双臂、实时窗口和无窗口采集。核对坐标、单位、夹持判定、奖励与终止标志。
-- 运行第 4 节的回归测试，核对 HDF5、CSV、RGB、历史回放和同引擎重放。正式验收时按每个后端、型号和任务独立统计成功率。
+1. Create `simulation_backend/simulation_framework/<name>/adapter.py` and put framework-specific environments, agent definitions and registration in the package's `scenes/` directory. Delay SDK imports until adapter loading.
+2. Subclass `BaseSimulationBackend`. Use the framework to create, reset and close the environment. Translate policy outputs into single-agent or multi-agent actions. Convert batched observations, contacts, timing and images into the shared format. See the [ManiSkill adapter](simulation_backend/simulation_framework/maniskill/adapter.py).
+3. Append `"<name>": ("simulation_framework.<name>.adapter", "ExampleBackend")` to `BACKENDS` in the [backend factory](simulation_backend/backend_factory.py). Follow the [backend checks](#backend-checks).
 
-### 新增机器人与数据格式
+### Add a physics engine
 
-| 增加的内容 | 修改位置和验收重点 |
-| --- | --- |
-| 新机器人 | 在 `robotics_model/<id>/` 增加配置、带许可说明的资产和单臂/双臂策略，在 `common/registry.py` 注册。提供 MJCF 构建函数，为 ManiSkill 配套 Agent 和场景加载。现有数据契约支持串联转动关节与平行双指，其他夹爪或移动平台需扩展状态和控制契约 |
-| 新数据格式 | 在 `data_collection/` 增加独立导出器，以已校验的 HDF5 为源。使用元数据取维度，保留初始帧、原始顺序和单位。改变主格式时递增 schema，加入旧版读取、回放和时间对齐测试 |
+1. Create `simulation_backend/physics_engine/<name>/adapter.py`. Build the table, cube, cameras and actuators in `scenes/`. Use `RobotSpec` to select a model generator from `robotics_model/<id>/assets/`.
+2. Subclass `BaseSimulationBackend`. Compute substeps from the physics and control frequencies. Translate actions into native drive commands and read joints, TCP poses, Jacobians, contact forces and native state. See the [MuJoCo adapter](simulation_backend/physics_engine/mujoco/adapter.py).
+3. Append `"<name>": ("physics_engine.<name>.adapter", "ExampleBackend")` to `BACKENDS`. Keep the existing registration order because the acceptance suite uses it for grouping.
+
+### Backend checks
+
+- Implement `_reset`, `_advance`, `_read`, `_image` and `_close`. Report version, frequencies and raw state format. Return physical evidence from `_read` and let the base class evaluate the task once per new state. Release simulation and graphics resources on exit.
+- Check `--list-envs` and test `--backend <name>` with one and two arms, a live viewer and headless collection. Verify coordinates, units, grasp evidence, rewards and episode boundaries.
+- Run the [regression tests](#run-the-tests). Verify HDF5, CSV, RGB, historical replay and same-engine reproduction. For formal acceptance, report the success rate separately for every backend, robot and task.
+
+### Add a data format
+
+Add an exporter under `data_collection/` that reads verified HDF5 recordings. Derive dimensions from metadata. Preserve the initial frame, ordering and units. If you change the primary storage layout, increment the schema version and add tests for historical files, replay and time alignment.
+
+## Asset licenses
+
+Review the [asset inventory](docs/ASSET_LICENSES.md) and [ManiSkill license notes](https://github.com/mani-skill/ManiSkill#license) before commercial use. The inventory flags CC BY-NC 4.0 restrictions for covered ManiSkill assets. The packaged Panda meshes and table still lack separate confirmation of commercial rights. The UR5 uses custom geometry and procedural scenes. Review the rights for each intended data product separately from the [software license](LICENSE).

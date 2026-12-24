@@ -8,7 +8,7 @@ from scipy.spatial.transform import Rotation
 from robotics_model.ur5.robot_config import SPEC
 from simulation_backend import Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
-from simulation_backend.tasks import TaskProgress
+from tasks import create_task
 from simulation_backend.types import ObjectState, RobotState
 
 
@@ -54,7 +54,7 @@ class KinematicsTests(unittest.TestCase):
             return ObjectState(np.array([x, 0., z, 1., 0., 0., 0.]),
                                np.array([0., 0., .02]), support, True)
 
-        p = TaskProgress("air_handoff", SPEC)
+        p = create_task("air_handoff", SPEC)
         high = cube(0., .19, False)
         p.evaluate((arm(True), arm(False)), high)
         p.evaluate((arm(True), arm(True)), high)
@@ -72,6 +72,6 @@ class KinematicsTests(unittest.TestCase):
         self.assertFalse(p.evaluate(released, cube(np.nextafter(.001, 1.))))
         self.assertFalse(p.evaluate(released, cube(.0008, .0208)))
         self.assertFalse(p.evaluate(released, cube(0., support=False)))
-        prior = TaskProgress("air_handoff", SPEC, schema=2)
+        prior = create_task("air_handoff", SPEC, schema=2)
         prior.stage = 4
         self.assertTrue(prior.evaluate(released, cube(.005)))

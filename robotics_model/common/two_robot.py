@@ -170,7 +170,7 @@ class TwoRobotPolicy:
             if step == self.right_start:
                 # Re-read the actual cube position after release; never teleport it.
                 duration = 50 if self.compact else self.right_steps
-                controller = self.place if self.task.config.task == 'dual_arm' else self.pick
+                controller = self.place if self.task.config.task_spec.requires_release else self.pick
                 self.right = controller(self.task, duration, arm=1)
                 if self.compact:
                     self.right.grip_steps = 2

@@ -12,17 +12,16 @@ if __name__ == "__main__" and not __package__:
 
 import numpy as np
 
-from robotics_model.common.environment import ENVIRONMENTS, PREFIXES, TASK_ALIASES, resolve_task
 from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
 from data_collection import COLLECTED_DIR
 from data_collection.hdf5_to_csv import convert, csv_path
 from data_collection.trajectory import Episode
 from simulation_backend import BaseSimulationBackend, Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
-from simulation_backend.types import ENV_IDS, Transition
+from simulation_backend.types import Transition
+from tasks import DEFAULT_TASK, TWO_ROBOT_ID, environments, get_task_spec, resolve_task, task_aliases
 
-TWO_ROBOT_ID = ENV_IDS['air_handoff']
-PLACE_ID = ENV_IDS['pick_place']
+PLACE_ID = get_task_spec(DEFAULT_TASK).env_id
 
 
 def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phase: str) -> None:
@@ -43,8 +42,9 @@ def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Pa
         if path.exists() or path.with_name(path.name + ".partial").exists():
             raise FileExistsError(f"Output or partial file already exists: {path}")
     config = backend.config
+    controller = policy_for(config.robot_id, config.task)
     state = backend.reset(seed)
-    policy = policy_for(config.robot_id, config.task)(backend, config.steps)
+    policy = controller(backend, config.steps)
     print("Observation Space: float32", backend.get_observation().shape)
     print(f"Action Space: [-1, 1] float32 ({config.arms*backend.spec.action_dim},)")
     print(f"{backend.name} | {backend.spec.model} | {config.task} | seed={seed} | steps={config.steps}")
@@ -79,12 +79,13 @@ def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Pa
 
 def run(args: argparse.Namespace) -> list[Path]:
     task = resolve_task(args.env, args.task, args.handoff)
+    spec = get_task_spec(task)
     seed = args.seed
     if seed is None:
-        seed = secrets.randbelow(2**31) if task == "air_handoff" else 0
+        seed = secrets.randbelow(2**31) if spec.random_seed else 0
     config = Config(task, args.steps, args.stop_on_success, args.viewer, args.rgb, args.renderer,
                     goal_xy=tuple(args.goal_xy) if args.goal_xy else None, robot_id=args.robot)
-    prefix = PREFIXES[task]
+    prefix = spec.prefix
     paths = []
     successes = 0
     with create_backend(args.backend, config) as backend:
@@ -106,12 +107,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--episodes", type=int, default=1, help="Increment the seed for each episode")
     parser.add_argument("--output-dir", type=Path, default=COLLECTED_DIR, help="Root for data/ and data_csv/")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--env", "--env-id", "-e", choices=ENVIRONMENTS,
+    selection.add_argument("--env", "--env-id", "-e", choices=environments(),
                            help=f"Environment ID (default: {PLACE_ID})")
-    selection.add_argument("--task", choices=TASK_ALIASES, default="pick-place",
+    selection.add_argument("--task", choices=task_aliases(), default="pick-place",
                            help="Task or legacy shortcut")
     selection.add_argument("--list-envs", action="store_true", help="List supported environments and exit")
-    parser.add_argument("--handoff", choices=["air", "table"], help="TwoRobotPickCube-v1 only (default: air)")
+    parser.add_argument("--handoff", choices=["air", "table"], help=f"{TWO_ROBOT_ID} only (default: air)")
     parser.add_argument("--goal-xy", type=float, nargs=2, metavar=("X", "Y"),
                         help="Tabletop placement target in world metres")
     parser.add_argument("--seed", type=int, help="Random for air handoffs, otherwise 0")
@@ -130,14 +131,15 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.exit()
     if args.list_envs:
         print("Backends:", ", ".join(BACKENDS))
-        print("Tasks:", ", ".join(TASK_ALIASES))
-        for name in ENVIRONMENTS:
+        print("Tasks:", ", ".join(task_aliases()))
+        for name in environments():
             print(name + (" (default)" if name == PLACE_ID else ""))
         parser.exit()
-    if args.handoff and args.env != TWO_ROBOT_ID:
-        parser.error(f"--handoff requires --env {TWO_ROBOT_ID}")
-    if args.goal_xy and (resolve_task(args.env, args.task, args.handoff) in ("table", "pick")
-                         or not np.isfinite(args.goal_xy).all()):
+    try:
+        spec = get_task_spec(resolve_task(args.env, args.task, args.handoff))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.goal_xy and (not spec.supports_goal_xy or not np.isfinite(args.goal_xy).all()):
         parser.error("--goal-xy requires a placement task and finite coordinates")
     if (args.seed is not None and args.seed < 0) or min(args.steps, args.log_every, args.fps) < 1:
         parser.error("Use a nonnegative seed and positive --steps, --fps and --log-every")

@@ -12,9 +12,9 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from robotics_model.common.registry import DEFAULT_ROBOT
-from robotics_model.common.environment import resolve_task
 from simulation_backend import Config, create_backend
-from simulation_backend.types import CONTROL, ENV_IDS
+from simulation_backend.types import CONTROL
+from tasks import recorded_task
 from data_collection import DATA_DIR
 from data_collection.trajectory import verify
 
@@ -24,12 +24,11 @@ def replay(path: Path) -> None:
     summary = verify(path)
     with h5py.File(path, "r") as h5:
         attrs = h5.attrs
-        if attrs["env_id"] not in ENV_IDS.values() or attrs["control_mode"] != CONTROL:
+        if attrs["control_mode"] != CONTROL:
             raise ValueError(f"Unsupported task or controller in {path}")
         schema = int(attrs.get("schema_version", 1))
         legacy = schema == 1
-        task = (resolve_task(attrs["env_id"], "", attrs.get("handoff", "table"))
-                if legacy else attrs["task_name"])
+        task = recorded_task(attrs)
         xy = json.loads(attrs.get("goal_override", "null"))
         config = Config(task, int(attrs.get("max_episode_steps", 50)),
                         bool(attrs.get("stop_on_success", True)), legacy=legacy, schema=schema,

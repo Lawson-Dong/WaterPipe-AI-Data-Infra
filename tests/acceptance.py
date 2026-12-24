@@ -14,7 +14,7 @@ from data_collection.runner import collect
 from robotics_model.common.registry import ROBOTS
 from simulation_backend import Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
-from simulation_backend.types import TASKS
+from tasks import list_tasks
 
 SEEDS = range(10000, 10100)
 STEPS = 500
@@ -80,7 +80,7 @@ def main():
     root = CACHE / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     root.mkdir(parents=True, exist_ok=False)
     print(root, flush=True)
-    groups = [[(engine, robot, task) for task in TASKS] for engine in BACKENDS for robot in ROBOTS]
+    groups = [[(engine, robot, task) for task in list_tasks()] for engine in BACKENDS for robot in ROBOTS]
     # Avoid loading a second SDK into workers that own a ManiSkill scene.
     if workers == 3 and len(groups) == 4:
         groups = groups[:2] + [groups[2] + groups[3]]

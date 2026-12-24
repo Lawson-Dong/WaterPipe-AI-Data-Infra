@@ -7,9 +7,9 @@ import numpy as np
 
 from configs.camera import overview
 from robotics_model.common.registry import ROBOTS
+from tasks import FINAL_PLACEMENT_TOLERANCE_M, create_task
 
-from .tasks import TaskProgress
-from .types import FINAL_PLACEMENT_TOLERANCE_M, CONTROL, ENV_IDS, Config, ObjectState, RobotState, SimulationState, Transition
+from .types import CONTROL, Config, ObjectState, RobotState, SimulationState, Transition
 
 
 class BaseSimulationBackend(ABC):
@@ -33,7 +33,7 @@ class BaseSimulationBackend(ABC):
         self.seed = int(np.random.default_rng().integers(2**31)) if seed is None else int(seed)
         self.tick = 0
         self.done = False
-        self.progress = TaskProgress(self.config.task, self.spec, self.config.schema)
+        self.progress = create_task(self.config.task, self.spec, self.config.schema)
         self._reset(self.seed)
         self._state = self._snapshot()
         return self._state
@@ -47,9 +47,10 @@ class BaseSimulationBackend(ABC):
     @abstractmethod
     def _read(self) -> tuple[tuple[RobotState, ...], ObjectState, np.ndarray]: ...
 
-    def _snapshot(self) -> SimulationState:
+    def _snapshot(self, *, native_success: bool | None = None) -> SimulationState:
         robots, cube, raw = self._read()
-        success = self.progress.evaluate(robots, cube)
+        success = self.progress.evaluate(robots, cube, final=self.tick >= self.config.steps,
+                                         native_success=native_success)
         return SimulationState(robots, cube, self.tick / self.control_frequency,
                                self.progress.stage, success, raw)
 
@@ -121,12 +122,12 @@ class BaseSimulationBackend(ABC):
                     observation_dim=self.spec.observation_dim(c.arms),
                     placement_tolerance=FINAL_PLACEMENT_TOLERANCE_M,
                     final_position_error=self.get_state().position_error,
-                    num_arms=c.arms, task_name=c.task, env_id=ENV_IDS[c.task], seed=self.seed,
+                    num_arms=c.arms, task_name=c.task, env_id=c.task_spec.env_id, seed=self.seed,
                     simulation_frequency=self.simulation_frequency, control_frequency=self.control_frequency,
                     control_hz=self.control_frequency, control_mode=CONTROL, obs_mode="state",
                     obs_dim=self.get_observation().size, max_episode_steps=c.steps,
                     stop_on_success=c.stop_on_success, robot_init_qpos_noise=0.0,
-                    handoff={"air_handoff": "air", "dual_arm": "table", "table": "table"}.get(c.task, "none"),
+                    handoff=c.task_spec.handoff,
                     camera_config=json.dumps(camera), renderer=c.renderer if c.viewer or c.rgb else "none",
                     goal_override=json.dumps(c.goal_xy),
                     raw_state_format=self.raw_format, reward_mode="binary_success", sim_backend="cpu")

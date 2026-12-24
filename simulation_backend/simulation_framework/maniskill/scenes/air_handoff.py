@@ -5,6 +5,8 @@ from mani_skill.envs.tasks.tabletop.two_robot_pick_cube import TwoRobotPickCube
 from mani_skill.utils.registration import register_env
 from mani_skill.utils.structs.pose import Pose
 
+from tasks.common import CLEARANCE_M, HANDOFF_HEIGHT_M, TABLE_HEIGHT_TOLERANCE_M
+
 AIR_ID = "PandaAirHandoff-v1"
 
 
@@ -36,9 +38,9 @@ class AirHandoffEnv(TableGoalEnv):
         left, right = a.is_grasping(self.cube), b.is_grasping(self.cube)
         self.held = torch.stack((left, right), dim=1)
         height = self.cube.pose.p[:, 2] - self.cube_half_size
-        airborne = height > 0.08
+        airborne = height > HANDOFF_HEIGHT_M
         force = self.scene.get_pairwise_contact_forces(self.cube, self.table_scene.table)
-        on_table = (force[:, 2].abs() > 0.01) & (height.abs() < 0.002)
+        on_table = (force[:, 2].abs() > 0.01) & (height.abs() < TABLE_HEIGHT_TOLERANCE_M)
 
         # A alone, both for two control frames, B alone, then B sets it down.
         stage = self.stage
@@ -58,9 +60,9 @@ class AirHandoffEnv(TableGoalEnv):
         released = ~left & ~right
         for arm in (a, b):
             released &= (arm.robot.get_qpos()[:, -2:] > 0.035).all(dim=1)
-            released &= arm.tcp.pose.p[:, 2] > self.cube_half_size + 0.08
+            released &= arm.tcp.pose.p[:, 2] > self.cube_half_size + CLEARANCE_M
         info["success"] = (
-            (stage == 4) & released & info["is_obj_placed"] & (height.abs() < 0.002)
+            (stage == 4) & released & info["is_obj_placed"] & (height.abs() < TABLE_HEIGHT_TOLERANCE_M)
             & self.cube.is_static() & a.is_static() & info["is_right_arm_static"]
         )
         info.update(arm_grasped=self.held, is_grasped=left | right, handoff_stage=stage.clone())

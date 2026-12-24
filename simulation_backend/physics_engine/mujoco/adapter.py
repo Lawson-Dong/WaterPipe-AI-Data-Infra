@@ -4,7 +4,6 @@ import mujoco as mj
 import numpy as np
 
 from simulation_backend.backend_interface import BaseSimulationBackend
-from simulation_backend.sampling import sample_scene
 from simulation_backend.types import Config, ObjectState, RobotState
 
 from .scenes.tabletop import build_scene
@@ -20,7 +19,7 @@ class MuJoCoBackend(BaseSimulationBackend):
 
     def __init__(self, config: Config):
         super().__init__(config)
-        if config.renderer != "opengl" or config.legacy:
+        if config.renderer != "opengl" or config.schema == 1 or config.legacy:
             raise ValueError("MuJoCo requires the OpenGL renderer and schema v2 or newer")
         self.model = m = mj.MjModel.from_xml_string(build_scene(config.arms, self.simulation_frequency, self.spec))
         self.data = mj.MjData(m)
@@ -35,7 +34,7 @@ class MuJoCoBackend(BaseSimulationBackend):
     def _reset(self, seed: int) -> None:
         m, d = self.model, self.data
         mj.mj_resetData(m, d)
-        initial, self.goal = sample_scene(self.config.task, seed)
+        initial, self.goal = self.progress.sample(seed)
         if self.config.goal_xy is not None:
             self.goal[:2] = self.config.goal_xy
         m.site("goal").pos[:] = self.goal
@@ -44,6 +43,9 @@ class MuJoCoBackend(BaseSimulationBackend):
         d.qpos[:m.nu] = np.tile(self.spec.home, self.config.arms)
         d.ctrl[:] = d.qpos[:m.nu]
         mj.mj_forward(m, d)
+        marker = d.site("goal").xpos
+        if not np.allclose(marker, self.goal, rtol=0, atol=1e-9):
+            raise RuntimeError(f"MuJoCo goal marker {marker} differs from task target {self.goal}")
 
     def _advance(self, action: np.ndarray) -> None:
         m, d = self.model, self.data

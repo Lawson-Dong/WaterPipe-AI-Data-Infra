@@ -12,9 +12,8 @@ import unittest
 import h5py
 import numpy as np
 
-from robotics_model.common.environment import resolve_task
 from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
-from simulation_backend.types import TASKS
+from tasks import list_tasks, resolve_task, sample_scene
 from data_collection import DATA_DIR
 from data_collection.replay import replay
 from data_collection.runner import collect, parse_args, run
@@ -77,7 +76,7 @@ class BackendTests(unittest.TestCase):
         return layout
 
     def test_tasks_and_schema(self):
-        for robot, task in product(ROBOTS, TASKS):
+        for robot, task in product(ROBOTS, list_tasks()):
             reference = None
             for backend in BACKENDS:
                 with self.subTest(backend=backend, robot=robot, task=task):
@@ -94,6 +93,28 @@ class BackendTests(unittest.TestCase):
                     if reference is not None:
                         self.assertEqual(schema, reference)
                     reference = schema
+
+    def test_mujoco_goal_marker(self):
+        import mujoco as mj
+
+        from simulation_backend.types import HALF_SIZE
+
+        cases = [(task, None) for task in list_tasks()] + [("pick_place", (.04, -.08))]
+        for robot, (task, xy) in product(ROBOTS, cases):
+            config = Config(robot_id=robot, task=task, goal_xy=xy, rgb=True)
+            with self.subTest(robot=robot, task=task, xy=xy), create_backend("mujoco", config) as env:
+                for seed in (0, 42):
+                    state = env.reset(seed)
+                    expected = sample_scene(task, seed)[1] if xy is None else [*xy, HALF_SIZE]
+                    np.testing.assert_allclose(state.cube.goal, expected, rtol=0, atol=1e-12)
+                    env.step(np.zeros(config.arms * env.spec.action_dim))
+                    env.get_camera_data()
+                    # Check the actual renderer geometry, not just the model's local site position.
+                    site = env.model.site("goal")
+                    markers = [g for g in env.renderer.scene.geoms
+                               if g.objtype == mj.mjtObj.mjOBJ_SITE and g.objid == site.id]
+                    self.assertEqual(len(markers), 1)
+                    np.testing.assert_allclose(markers[0].pos, expected, rtol=0, atol=1e-7)
 
     def test_batch_goals_and_early_termination(self):
         for backend, robot in product(BACKENDS, ROBOTS):

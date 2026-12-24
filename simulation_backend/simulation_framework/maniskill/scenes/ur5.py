@@ -16,8 +16,8 @@ from robotics_model.ur5.assets.geometry import FINGERS
 from robotics_model.ur5.assets.urdf import urdf_path
 from robotics_model.ur5.robot_config import SPEC, TORQUE
 from simulation_backend.paths import CACHE
-from simulation_backend.sampling import sample_scene
 from simulation_backend.types import HALF_SIZE, GOAL_MARKER_RADIUS
+from tasks import sample_scene
 
 SCENE_ID = "WaterPipeUR5-v1"
 

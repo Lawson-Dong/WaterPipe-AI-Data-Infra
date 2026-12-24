@@ -11,7 +11,13 @@ from simulation_backend.types import HALF_SIZE, GOAL_MARKER_RADIUS
 
 
 def build_scene(arms: int, hz: int, spec: RobotSpec) -> str:
-    model = import_module(f"robotics_model.{spec.robot_id}.assets.mjcf")
+    module = f"robotics_model.{spec.robot_id}.assets.mjcf"
+    try:
+        model = import_module(module)
+    except ModuleNotFoundError as exc:
+        if exc.name and module.startswith(exc.name):
+            raise ValueError(f"No MuJoCo model for {spec.robot_id}") from exc
+        raise
     vec = model.vec
     root = Element("mujoco", model=spec.model)
     SubElement(root, "compiler", angle="radian", autolimits="true")
@@ -43,5 +49,8 @@ def build_scene(arms: int, hz: int, spec: RobotSpec) -> str:
     SubElement(cube, "freejoint", name="cube")
     SubElement(cube, "geom", name="cube", type="box", size=vec([HALF_SIZE]*3),
                rgba=".95 .10 .05 1", density="1000")
-    SubElement(world, "site", name="goal", size=str(GOAL_MARKER_RADIUS), rgba=".1 1 .45 .34")
+    # A site compiled at the world origin can skip position updates (mjSAMEFRAME_BODY).
+    # Start at cube-center height so each reset can move the marker in all three axes.
+    SubElement(world, "site", name="goal", pos=f"0 0 {HALF_SIZE}",
+               size=str(GOAL_MARKER_RADIUS), rgba=".1 1 .45 .34")
     return tostring(root, encoding="unicode")

@@ -8,10 +8,10 @@ import json
 import h5py
 import numpy as np
 
-from data_collection.validation import check_handoff, check_table_relay
+from data_collection.validation import validate_task
 from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
-from simulation_backend.types import (FINAL_PLACEMENT_TOLERANCE_M, PLACEMENT_TASKS,
-                                      SimulationState, Transition)
+from simulation_backend.types import SimulationState, Transition
+from tasks import FINAL_PLACEMENT_TOLERANCE_M, TaskAssessment
 
 
 class Episode:
@@ -75,8 +75,13 @@ class Episode:
         return summary
 
 
-def verify(path):
-    """Reopen a file and check time alignment, values and episode boundaries."""
+def verify(path: Path) -> str:
+    """Validate an episode and return the original human-readable summary."""
+    return inspect_episode(path)[0]
+
+
+def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
+    """Check the file structure before independently reconstructing task progress."""
     with h5py.File(path, "r") as h5:
         n = len(h5["actions"])
         if n == 0:
@@ -157,25 +162,11 @@ def verify(path):
                 raise ValueError("Invalid RGB layout")
             if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
                 raise ValueError("Empty or static RGB output")
-        if schema in (2, 3) and h5.attrs["task_name"] == "dual_arm":
-            check_table_relay(h5)
-        distance = np.linalg.norm(h5["cube_pose"][-1, :3] - h5["goal_pos"][-1])
-        if schema == 3:
-            if abs(float(h5.attrs["final_position_error"]) - distance) > 1e-12:
-                raise ValueError("Incorrect final_position_error")
-            if h5.attrs["task_name"] in PLACEMENT_TASKS:
-                errors = np.linalg.norm(h5["cube_pose"][:, :3] - h5["goal_pos"][:], axis=1)
-                complete = (h5["stage"][:] == 4) & h5["on_table"][:] & h5["cube_stationary"][:]
-                complete &= ~h5["is_grasped"][:] & (errors <= FINAL_PLACEMENT_TOLERANCE_M)
-                qpos = h5["qpos"][:].reshape(n+1, arms, spec.state_dim)
-                qvel = h5["qvel"][:].reshape(n+1, arms, spec.state_dim)
-                complete &= (qpos[:, :, spec.dof:] > spec.open_slide - .005).all(axis=(1, 2))
-                complete &= (np.abs(qvel[:, :, :spec.dof]) <= .2).all(axis=(1, 2))
-                complete &= (h5["tcp_pose"][:, 2::7] > .10).all(axis=1)
-                if (h5["success"][:] & ~complete).any():
-                    raise ValueError("Invalid successful placement")
-        handoff = check_handoff(h5) if h5.attrs.get("handoff") == "air" else ""
-        return (f"{n} steps | success={bool(h5['success'][-1])} | "
-                f"ever_grasped={h5['is_grasped'][:].any()} | "
-                f"holding_at_end={bool(h5['is_grasped'][-1])} | "
-                f"final distance={distance * 1000:.2f} mm{handoff}")
+        result = validate_task(h5, spec)
+        if schema == 3 and abs(float(h5.attrs["final_position_error"]) - result.error_m) > 1e-12:
+            raise ValueError("Incorrect final_position_error")
+        summary = (f"{n} steps | success={result.success} | "
+                   f"ever_grasped={bool(h5['is_grasped'][:].any())} | "
+                   f"holding_at_end={bool(h5['is_grasped'][-1])} | "
+                   f"final distance={result.error_m * 1000:.2f} mm{result.detail}")
+        return summary, result

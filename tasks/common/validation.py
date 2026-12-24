@@ -1,0 +1,70 @@
+"""Reconstruct a task from recorded physical evidence without any simulator or file I/O."""
+
+from collections.abc import Iterator, Mapping
+
+import numpy as np
+
+from tasks.task_interface import BaseTask, TaskAssessment, TaskFrame
+
+from . import CLEARANCE_M, HALF_SIZE, OPEN_MARGIN_M, STAGE_TOLERANCE_M
+
+
+def _frames(task: BaseTask, data: Mapping[str, np.ndarray]) -> Iterator[TaskFrame]:
+    count = len(data["cube_pose"])
+    arms, k = task.spec.num_arms, task.robot.dof
+    grips = data["arm_grasped"] if arms == 2 else data["is_grasped"][:, None]
+    qpos = data["qpos"].reshape(count, arms, -1)
+    qvel = data["qvel"].reshape(count, arms, -1)
+    speeds = np.abs(qvel[:, :, :k]).max(axis=2)
+    openings = qpos[:, :, k:].min(axis=(1, 2))
+    heights = data["tcp_pose"][:, 2::7].min(axis=1)
+    for i in range(count):
+        yield TaskFrame(
+            data["cube_pose"][i, :3], data["goal_pos"][i], tuple(grips[i]),
+            tuple(speeds[i]), openings[i], heights[i], data["on_table"][i],
+            data["cube_stationary"][i] if "cube_stationary" in data else None,
+        )
+
+
+def _check_native(task: BaseTask, data: Mapping[str, np.ndarray]) -> None:
+    # v1 used native Gym rewards and success. Support and object speed were not recorded.
+    claimed = data["success"].astype(bool)
+    errors = np.linalg.norm(data["cube_pose"][:, :3] - data["goal_pos"], axis=1)
+    if (errors[claimed] > STAGE_TOLERANCE_M).any():
+        raise ValueError("Native success outside the historical goal radius")
+    if task.spec.requires_release and claimed.any():
+        fingers = data["qpos"][claimed].reshape(-1, task.spec.num_arms, task.robot.state_dim)
+        if (data["is_grasped"][claimed].any()
+                or (fingers[:, :, task.robot.dof:] <= task.robot.open_slide - OPEN_MARGIN_M).any()
+                or (data["tcp_pose"][claimed, 2::7] <= HALF_SIZE + CLEARANCE_M).any()):
+            raise ValueError("Native placement without release and retreat")
+
+
+def validate_trajectory(task: BaseTask, data: Mapping[str, np.ndarray]) -> TaskAssessment:
+    flags = data["success"]
+    if not len(flags):
+        raise ValueError("Empty task trajectory")
+    if task.schema >= 3 and "cube_stationary" not in data:
+        raise ValueError("Missing v3 cube_stationary evidence")
+    detail = task.check_history(data)
+    success = bool(flags[-1])
+    reason = ""
+    if task.schema == 1:
+        _check_native(task, data)
+    else:
+        for i, frame in enumerate(_frames(task, data)):
+            expected = task.update(frame, final=i == len(flags) - 1)
+            if task.stage != data["stage"][i]:
+                raise ValueError(f"Invalid {task.spec.task_id} stage at state {i}")
+            # In v2, a false placement can reflect motion that was never logged.
+            observable = task.schema >= 3 or not task.spec.requires_release
+            if expected != flags[i] and (observable or flags[i]):
+                raise ValueError(f"Invalid {task.spec.task_id} success at state {i}")
+        if task.schema >= 3:
+            success = task.success
+            if not success and task.spec.requires_release:
+                reason = ", ".join(task.placement_issues(frame))
+    if not success and not reason:
+        reason = "grasp lost" if not data["is_grasped"][-1] else "hold conditions not met"
+    error = np.linalg.norm(data["cube_pose"][-1, :3].astype(np.float64) - data["goal_pos"][-1])
+    return TaskAssessment(success, float(error), reason, detail)

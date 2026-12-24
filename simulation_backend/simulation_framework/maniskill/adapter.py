@@ -1,7 +1,6 @@
 """Adapt SAPIEN world frames, batched tensors and multi-agent actions on CPU."""
 
 import os
-from dataclasses import replace
 
 import gymnasium as gym
 import numpy as np
@@ -9,7 +8,7 @@ import numpy as np
 from simulation_backend.backend_interface import BaseSimulationBackend
 from simulation_backend.paths import CACHE
 from simulation_backend.types import (
-    CONTROL, ENV_IDS, HALF_SIZE, Config, ObjectState, RobotState, SimulationState, Transition,
+    CONTROL, HALF_SIZE, Config, ObjectState, RobotState, SimulationState, Transition,
 )
 
 os.environ.setdefault("MPLCONFIGDIR", str(CACHE / "matplotlib"))
@@ -85,14 +84,16 @@ class ManiSkillBackend(BaseSimulationBackend):
         if self.native:
             CACHE.mkdir(exist_ok=True)
             sapien.render.set_imgui_ini_filename(str(CACHE / "imgui.ini"))
-        task_id = ENV_IDS[config.task]
-        if config.task in ("air_handoff", "dual_arm"):
+        task_id = config.task_spec.env_id
+        if config.arms == 2 and config.task_spec.requires_release:
             task_id = air_handoff.AIR_ID if config.legacy else "PandaDualPlace-v1"
         options = dict(robot_init_qpos_noise=0.0)
         if config.robot_id == "ur5":
             from .scenes.ur5 import SCENE_ID
             task_id = SCENE_ID
             options = dict(task_name=config.task, arm_count=config.arms)
+        elif config.robot_id != "franka_panda":
+            raise ValueError(f"No ManiSkill scene for {config.robot_id} / {config.task}")
         env = gym.make(
             task_id, num_envs=1, **options,
             max_episode_steps=config.steps, obs_mode="state", control_mode=CONTROL,
@@ -141,10 +142,8 @@ class ManiSkillBackend(BaseSimulationBackend):
         return arms, cube, _array(task.get_state())
 
     def _snapshot(self) -> SimulationState:
-        state = super()._snapshot()
-        if self.config.legacy:
-            return replace(state, success=bool(self.info["success"]))
-        return state
+        native = bool(self.info["success"]) if self.config.legacy else None
+        return super()._snapshot(native_success=native)
 
     def _transition(self, state: SimulationState) -> Transition:
         if self.config.legacy:

@@ -7,43 +7,20 @@ import json
 import h5py
 import numpy as np
 
-from .trajectory import verify
-from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS
-from simulation_backend.types import FINAL_PLACEMENT_TOLERANCE_M, PLACEMENT_TASKS
+from .trajectory import inspect_episode
+from robotics_model.common.registry import DEFAULT_ROBOT
+from tasks import FINAL_PLACEMENT_TOLERANCE_M, get_task_spec
 
 
 def assess(path: Path) -> dict:
-    verify(path)
+    _, result = inspect_episode(path)
     with h5py.File(path) as h:
         a = h.attrs
         schema = int(a.get("schema_version", 1))
         task = a.get("task_name", a["env_id"])
-        position = h["cube_pose"][-1, :3].astype(np.float64)
-        distance = float(np.linalg.norm(position - h["goal_pos"][-1]))
-        success = bool(h["success"][-1])
-        reasons = []
-        if schema >= 3 and task in PLACEMENT_TASKS:
-            if distance > FINAL_PLACEMENT_TOLERANCE_M:
-                reasons.append("placement error > 1 mm")
-            if h["stage"][-1] != 4:
-                reasons.append(f"incomplete transfer (stage {h['stage'][-1]})")
-            if not h["on_table"][-1]:
-                reasons.append("no table support")
-            if not h["cube_stationary"][-1]:
-                reasons.append("object moving")
-            n = int(a["num_arms"])
-            k = int(a["arm_dof"])
-            if h["is_grasped"][-1] or np.min(h["qpos"][-1].reshape(n, -1)[:, k:]) <= ROBOTS[a["robot_id"]].open_slide - .005:
-                reasons.append("gripper not released")
-            if np.min(h["tcp_pose"][-1, 2::7]) <= .10:
-                reasons.append("incomplete retreat")
-            if np.max(np.abs(h["qvel"][-1].reshape(n, -1)[:, :k])) > .2:
-                reasons.append("arm moving")
-        if not success and not reasons:
-            reasons.append("grasp lost" if not h["is_grasped"][-1] else "hold conditions not met")
         return dict(backend=a.get("backend", "maniskill"), robot=a.get("robot_id", DEFAULT_ROBOT),
                     task=task, seed=int(a["seed"]), schema=schema, steps=len(h["actions"]),
-                    success=success and not reasons, error_m=distance, reason=", ".join(reasons))
+                    success=result.success, error_m=result.error_m, reason=result.reason)
 
 
 def summarize(records: list[dict]) -> dict:
@@ -51,7 +28,7 @@ def summarize(records: list[dict]) -> dict:
     failures = {str(r["seed"]): r["reason"] for r in records if not r["success"]}
     count = len(records)
     passed = sum(r["success"] for r in records)
-    placement = records[0]["task"] in PLACEMENT_TASKS and records[0]["schema"] >= 3
+    placement = records[0]["schema"] >= 3 and get_task_spec(records[0]["task"]).requires_release
     return dict(attempts=count, successes=passed, failures=count-passed, rate=passed/count,
                 mean_mm=float(errors.mean()*1000) if errors.size else None,
                 median_mm=float(np.median(errors)*1000) if errors.size else None,
