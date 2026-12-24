@@ -8,6 +8,8 @@ import json
 import h5py
 import numpy as np
 
+from configs.camera import RGB_SHAPE
+from data_collection.sensors import SensorFrame
 from data_collection.validation import validate_task
 from robotics_model.common.registry import ROBOTS, DEFAULT_ROBOT
 from simulation_backend.types import SimulationState, Transition
@@ -22,23 +24,18 @@ class Episode:
         self.samples = defaultdict(list)
 
     def state(self, state: SimulationState, rgb: np.ndarray | None = None) -> None:
-        for name in ("qpos", "qvel", "tcp_pose"):
-            values = np.concatenate([getattr(arm, name) for arm in state.robots])
-            self.samples[name].append(values.astype(np.float32))
+        """Keep the original state and optional RGB entry point."""
+        self.record(SensorFrame.from_state(state, rgb))
+
+    def record(self, frame: SensorFrame) -> None:
+        """Buffer one synchronized sample alongside observation, replay and task data."""
+        for name, value in frame.channels.items():
+            self.samples[name].append(value)
+        state = frame.state
         self.samples["obs"].append(state.observation())
-        self.samples["cube_pose"].append(state.cube.pose.astype(np.float64))
-        self.samples["goal_pos"].append(state.cube.goal.astype(np.float64))
-        self.samples["cube_stationary"].append(state.cube.stationary)
         self.samples["raw_state"].append(state.raw_state)
-        self.samples["timestamps"].append(state.time)
         self.samples["stage"].append(state.stage)
-        self.samples["on_table"].append(state.cube.on_table)
-        if len(state.robots) == 2:
-            self.samples["arm_grasped"].append([arm.grasped for arm in state.robots])
         self.samples["success"].append(state.success)
-        self.samples["is_grasped"].append(state.grasped)
-        if rgb is not None:
-            self.samples["rgb"].append(rgb.copy())
 
     def transition(self, action: np.ndarray, result: Transition) -> None:
         self.samples["actions"].append(action.astype(np.float32))
@@ -158,7 +155,7 @@ def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
             raise ValueError("Action outside normalized bounds")
         if "rgb" in h5:
             frames = h5["rgb"]
-            if frames.shape != (n + 1, 256, 256, 3) or frames.dtype != np.uint8:
+            if frames.shape != (n + 1, *RGB_SHAPE) or frames.dtype != np.uint8:
                 raise ValueError("Invalid RGB layout")
             if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
                 raise ValueError("Empty or static RGB output")

@@ -10,7 +10,8 @@
 4. `BaseSimulationBackend._snapshot` 在初态与每次有效步进后各运行一次。`BaseTask.evaluate` 将手臂和物体状态整理成 `TaskFrame`，`update` 调用具体任务的 `_advance`。一次 200 步轨迹共有 201 次在线判定。日志、图像、控制器读取状态均不推进计数。
 5. `SimulationState.stage` 是已经观测到的进度。策略的 `phase` 为当前要执行的动作。比如空中交接时，控制器可以在接近方块时开始闭爪，只有接触检测确认两臂在规定高度连续共同夹持两帧，任务才能进入阶段 2。撤离动作完成仍须检查方块是否稳定。
 6. `success` 表示当前状态满足任务，`failed` 表示到达步数上限仍未完成。`metrics()` 还给出阶段、三维误差和共同夹持计数。`--stop-on-success` 决定是否提前终止。v2/v3 的奖励对应动作之后的成功标记，截断仍由步数上限决定。
-7. 写入后，`inspect_episode` 校验结构和对齐，再调用 `validate_task`。`BaseTask.validate_trajectory` 使用独立实例读取物理证据，避免影响在线任务。`TaskAssessment` 保存结果、米制误差、失败原因和交接信息。`assess` 与 `verify` 共用验证过程，离线检查不需要加载仿真 SDK。
+7. [SensorManager](../data_collection/sensors.py) 复用初态和每次步进后的状态，按仿真时钟同步机器人、物体和可选 RGB 数据。它不调用任务判定。`Episode.record` 将同一帧的观察、原生状态和任务结果放入缓存，`Episode.transition` 单独记录动作与结果。详见 [README 的传感器管理说明](../README.md#sensor-management)。
+8. 写入后，`inspect_episode` 校验结构和对齐，再调用 `validate_task`。`BaseTask.validate_trajectory` 使用独立实例读取物理证据，避免影响在线任务。`TaskAssessment` 保存结果、米制误差、失败原因和交接信息。`assess` 与 `verify` 共用验证过程，离线检查不需要加载仿真 SDK。
 
 ## 文件迁移对照
 
@@ -101,6 +102,7 @@ ManiSkill3/
 │   ├── quality.py
 │   ├── replay.py
 │   ├── runner.py
+│   ├── sensors.py
 │   ├── trajectory.py
 │   └── validation.py
 ├── docs/
@@ -205,6 +207,7 @@ ManiSkill3/
 │   ├── acceptance.py
 │   ├── test_backends.py
 │   ├── test_kinematics.py
+│   ├── test_sensors.py
 │   └── test_tasks.py
 ├── .gitignore
 ├── LICENSE

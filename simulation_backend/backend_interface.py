@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 
-from configs.camera import overview
+from configs.camera import RGB_SIZE, recording_camera
 from robotics_model.common.registry import ROBOTS
 from tasks import FINAL_PLACEMENT_TOLERANCE_M, create_task
 
@@ -100,20 +100,17 @@ class BaseSimulationBackend(ABC):
                 from .window import Window
                 self._window = Window(f"{self.name} | {self.spec.model} | {self.config.task}")
             self.visible = self._window.show(image, self.tick, state, self.config.steps, phase)
-        return cv2.resize(image, (256, 256), interpolation=cv2.INTER_AREA)
+        return cv2.resize(image, RGB_SIZE, interpolation=cv2.INTER_AREA)
 
     def get_camera_data(self) -> np.ndarray:
         import cv2
 
         self.get_state()
-        return cv2.resize(self._image(), (256, 256), interpolation=cv2.INTER_AREA)
+        return cv2.resize(self._image(), RGB_SIZE, interpolation=cv2.INTER_AREA)
 
     def metadata(self) -> dict:
         c = self.config
-        camera = dict(width=256, height=256, format="RGB8", recorded=c.rgb,
-                      camera="overview", renderer=c.renderer)
-        if c.renderer == "opengl":
-            camera.update(overview(c.arms))
+        camera = recording_camera(c.arms, c.renderer, c.rgb)
         return dict(backend=self.name, backend_version=self.version, schema_version=c.schema,
                     robot_id=self.spec.robot_id, robot_model=self.spec.model,
                     robot=",".join([self.spec.robot_id] * c.arms),

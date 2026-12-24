@@ -2,7 +2,6 @@
 
 import argparse
 import secrets
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +14,7 @@ import numpy as np
 from robotics_model.common.registry import DEFAULT_ROBOT, ROBOTS, policy_for
 from data_collection import COLLECTED_DIR
 from data_collection.hdf5_to_csv import convert, csv_path
+from data_collection.sensors import DEFAULT_FPS, SensorManager
 from data_collection.trajectory import Episode
 from simulation_backend import BaseSimulationBackend, Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
@@ -37,7 +37,7 @@ def log_step(step: int, steps: int, action: np.ndarray, result: Transition, phas
 
 
 def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Path,
-            log_every: int = 20, fps: int = 10) -> bool:
+            log_every: int = 20, fps: int = DEFAULT_FPS) -> bool:
     for path in (output, csv_path(output, csv_dir)):
         if path.exists() or path.with_name(path.name + ".partial").exists():
             raise FileExistsError(f"Output or partial file already exists: {path}")
@@ -49,16 +49,10 @@ def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Pa
     print(f"Action Space: [-1, 1] float32 ({config.arms*backend.spec.action_dim},)")
     print(f"{backend.name} | {backend.spec.model} | {config.task} | seed={seed} | steps={config.steps}")
     print("Cube:", policy.start, "Goal:", policy.goal)
+    sensors = SensorManager(backend, fps=fps)
     episode = Episode(output)
     for step in range(config.steps + 1):
-        start = time.perf_counter()
-        phase = getattr(policy, "phase", "")
-        frame = None
-        if backend.visible:
-            frame = backend.render(phase)
-        elif config.rgb:
-            frame = backend.get_camera_data()
-        episode.state(state, frame if config.rgb else None)
+        episode.record(sensors.capture(state, getattr(policy, "phase", "")))
         if backend.done:
             break
 
@@ -68,8 +62,6 @@ def collect(backend: BaseSimulationBackend, seed: int, output: Path, csv_dir: Pa
         episode.transition(action, result)
         if step == 0 or backend.done or (step + 1) % log_every == 0:
             log_step(step+1, config.steps, action, result, getattr(policy, "phase", ""))
-        if backend.visible:
-            time.sleep(max(0, 1 / fps - (time.perf_counter() - start)))
 
     summary = episode.save(**backend.metadata())
     print(f"HDF5 verified: {output.resolve()}\n{summary}")
@@ -123,7 +115,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--renderer", choices=["opengl", "sapien"], default="opengl")
     parser.add_argument("--output", type=Path, help="New file path (default: timestamp in collected_data/data/)")
     parser.add_argument("--log-every", type=int, default=20)
-    parser.add_argument("--fps", type=int, default=10, help="Viewer frame rate limit")
+    parser.add_argument("--fps", type=int, default=DEFAULT_FPS, help="Viewer frame rate limit")
     args = parser.parse_args(argv)
     if args.list_robots:
         for name, spec in ROBOTS.items():
