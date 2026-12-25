@@ -14,8 +14,9 @@ from configs.acceptance import (ACCEPTANCE_SEEDS as SEEDS, ACCEPTANCE_STEPS as S
                                 MIN_SUCCESS_RATE, required_successes)
 from configs.dataset import SCHEMA_VERSION
 from configs.paths import ACCEPTANCE_DIR as CACHE, CSV_FOLDER, HDF5_FOLDER
-from data_collection.quality import assess, summarize
+from data_collection.quality import assess
 from data_collection.runner import collect
+from evaluation.pipeline import acceptance, summarize
 from robotics_model.common.registry import ROBOTS
 from simulation_backend import Config, create_backend
 from simulation_backend.backend_factory import BACKENDS
@@ -23,10 +24,9 @@ from tasks import list_tasks
 
 
 def group_passed(records: list[dict]) -> bool:
-    """Do not let a missing or incomplete episode reduce the denominator."""
-    return (len(records) == len(SEEDS)
-            and all(r["steps"] == STEPS and r["seed"] == seed for r, seed in zip(records, SEEDS))
-            and sum(r["success"] for r in records) >= required_successes(len(SEEDS)))
+    """Keep the original entry point and honor this runner's test overrides."""
+    return acceptance.group_passed(records, seeds=SEEDS, steps=STEPS, min_rate=MIN_SUCCESS_RATE,
+                                   tolerance_m=FINAL_PLACEMENT_TOLERANCE_M)
 
 
 def run_group(root: Path, engine: str, robot: str, task: str) -> dict:
@@ -44,11 +44,8 @@ def run_group(root: Path, engine: str, robot: str, task: str) -> dict:
                     env = stack.enter_context(create_backend(engine, config))
                 with redirect_stdout(io.StringIO()):
                     collect(env, seed, path, folder / CSV_FOLDER, log_every=STEPS)
-                result = assess(path)
-                if result["steps"] != STEPS or result["seed"] != seed:
-                    raise ValueError("Unexpected seed or episode length")
-                if config.task_spec.requires_release and result["error_m"] > FINAL_PLACEMENT_TOLERANCE_M:
-                    result.update(success=False, reason=result["reason"] or "placement outside tolerance")
+                result = acceptance.evaluate_attempt(assess(path), seed=seed, steps=STEPS,
+                                                     tolerance_m=FINAL_PLACEMENT_TOLERANCE_M)
             except Exception as exc:
                 (folder / f"{seed}.log").write_text(traceback.format_exc(), encoding="utf-8")
                 result = dict(backend=engine, robot=robot, task=task, seed=seed, schema=SCHEMA_VERSION,
@@ -58,9 +55,9 @@ def run_group(root: Path, engine: str, robot: str, task: str) -> dict:
                     stack.close()
             records.append(result)
             print(json.dumps(result), file=out, flush=True)
-    stats = summarize(records)
+    stats = summarize(records, tolerance_m=FINAL_PLACEMENT_TOLERANCE_M)
     stats.update(backend=engine, robot=robot, task=task,
-                 minimum_successes=required_successes(len(SEEDS)), minimum_rate=MIN_SUCCESS_RATE,
+                 minimum_successes=required_successes(len(SEEDS), MIN_SUCCESS_RATE), minimum_rate=MIN_SUCCESS_RATE,
                  passed=group_passed(records))
     (folder / "summary.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(engine, robot, task, stats["successes"], f"/{len(SEEDS)}", stats["failure_seeds"], flush=True)
@@ -75,7 +72,7 @@ def report(root: Path, rows: list[dict]) -> None:
     mm = f"{FINAL_PLACEMENT_TOLERANCE_M * 1000:g}"
     lines = ["# WaterPipe physics acceptance", "",
              f"{STEPS} actions per seed, {SEEDS[0]} through {SEEDS[-1]} inclusive. "
-             f"Each group requires {required_successes(len(SEEDS))}/{len(SEEDS)} successes "
+             f"Each group requires {required_successes(len(SEEDS), MIN_SUCCESS_RATE)}/{len(SEEDS)} successes "
              f"({MIN_SUCCESS_RATE * 100:g}% minimum). CPU, default randomization, "
              "no RGB, viewer or early stop. All error statistics include failures. "
              f"Only final tabletop placements use the {mm} mm threshold.", "",

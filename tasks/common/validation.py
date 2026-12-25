@@ -4,6 +4,7 @@ from collections.abc import Iterator, Mapping
 
 import numpy as np
 
+from evaluation.dataset.consistency import check_labels
 from tasks.task_interface import BaseTask, TaskAssessment, TaskFrame
 
 from . import CLEARANCE_M, HALF_SIZE, OPEN_MARGIN_M
@@ -42,29 +43,32 @@ def _check_native(task: BaseTask, data: Mapping[str, np.ndarray]) -> None:
 
 
 def validate_trajectory(task: BaseTask, data: Mapping[str, np.ndarray]) -> TaskAssessment:
+    # Even callers of this function directly must never advance a live task.
+    check = type(task)(task.robot, task.schema)
+    check.tolerance_m = task.tolerance_m
     flags = data["success"]
     if not len(flags):
         raise ValueError("Empty task trajectory")
     if task.schema >= 3 and "cube_stationary" not in data:
         raise ValueError("Missing v3 cube_stationary evidence")
-    detail = task.check_history(data)
+    detail = check.check_history(data)
     success = bool(flags[-1])
     reason = ""
     if task.schema == 1:
-        _check_native(task, data)
+        _check_native(check, data)
     else:
-        for i, frame in enumerate(_frames(task, data)):
-            expected = task.update(frame, final=i == len(flags) - 1)
-            if task.stage != data["stage"][i]:
-                raise ValueError(f"Invalid {task.spec.task_id} stage at state {i}")
-            # In v2, a false placement can reflect motion that was never logged.
-            observable = task.schema >= 3 or not task.spec.requires_release
-            if expected != flags[i] and (observable or flags[i]):
-                raise ValueError(f"Invalid {task.spec.task_id} success at state {i}")
+        observable = check.schema >= 3 or not check.spec.requires_release
+        for i, frame in enumerate(_frames(check, data)):
+            expected = check.update(frame, final=i == len(flags) - 1)
+            # A v2 placement failure can reflect motion that was never logged.
+            check_labels(check.spec.task_id, i, recorded_stage=data["stage"][i],
+                         reconstructed_stage=check.stage, recorded_success=flags[i],
+                         reconstructed_success=expected,
+                         failure_observable=observable)
         if task.schema >= 3:
-            success = task.success
+            success = check.success
             if not success and task.spec.requires_release:
-                reason = ", ".join(task.placement_issues(frame))
+                reason = ", ".join(check.placement_issues(frame))
     if not success and not reason:
         reason = "grasp lost" if not data["is_grasped"][-1] else "hold conditions not met"
     error = np.linalg.norm(data["cube_pose"][-1, :3].astype(np.float64) - data["goal_pos"][-1])

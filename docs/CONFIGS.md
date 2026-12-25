@@ -13,7 +13,7 @@ configs/
 ├── sensors.py           RGB 开关、预览速度、同步误差
 ├── object.py            方块与可视化目标
 ├── task.py              采样范围、任务阶段门槛
-├── dataset.py           存储、导出、历史格式约定
+├── dataset.py           存储、导出、离线检查、历史格式约定
 ├── acceptance.py        放置精度和正式验收参数
 ├── paths.py             项目、输出和缓存路径
 └── robots/
@@ -40,7 +40,14 @@ flowchart LR
     S --> Sensors
     T["task + object"] --> Rules["Task sampling and evaluation"]
     A --> Rules
-    A --> Report["quality + tests/acceptance"]
+    A --> Report["tests/acceptance"]
+    A --> Grading["evaluation.pipeline"]
+    D --> Grading
+    D --> Checks["evaluation.dataset"]
+    S --> Checks
+    IO --> Checks
+    IO --> Grading
+    Report --> Grading
     D --> IO["Episode + CSV + replay"]
     Sim --> Sensors
     Sensors --> IO
@@ -130,10 +137,13 @@ ManiSkill 单臂 Panda 继承原生采样，双臂沿用 Torch 随机数顺序�
 | `types.py`、任务工厂、`trajectory.py` | [dataset.py](../configs/dataset.py) 的 `SCHEMA_VERSION`、`RGB_BUFFER_ACTIONS`、`STATE_BUFFER_ACTIONS` | 当前写入 v3。含 RGB 时每 32 个动作刷盘，纯数值每 1024 个动作刷盘 |
 | `Episode._flush` | `RGB_CHUNK_FRAMES`、`RGB_COMPRESSION` | 每块 1 帧，`lzf`。其他可扩展数组由 h5py 自动分块 |
 | `hdf5_to_csv.py`、`replay.py` | `CSV_BLOCK_ROWS`、`CSV_ENCODING`、`REPLAY_ATOL` | 1024 行、`utf-8-sig`、回放数值绝对容差 1e−5 |
+| `trajectory.py` 的目标与姿态检查 | [dataset.py](../configs/dataset.py) 的 `GOAL_OVERRIDE_RTOL`、`GOAL_OVERRIDE_ATOL_M`、`QUATERNION_NORM_ATOL` | 目标 XY 的相对容差 1e−7、绝对容差 1e−9 m。四元数模长绝对容差 1e−5，保留 NumPy 原相对容差 |
+| `trajectory.py` 的末帧误差检查 | `FINAL_ERROR_ATOL_M` | 记录和复算值之间允许 1e−12 m 的浮点误差。此值不参与任务的放置门槛判断 |
+| `trajectory.py` 的图像检查 | `RGB_MIN_STD`、`RGB_MOTION_MIN_ACTIONS` | 首帧标准差至少为 1.0。动作数达到 10 时按需比较首、中、尾帧 |
 | `tasks/common/`、`quality.py`、`trajectory.py` | [acceptance.py](../configs/acceptance.py) 的 `FINAL_PLACEMENT_TOLERANCE_M` | 默认 0.001 m，仅 v3 的 `pick_place`、`dual_arm`、`air_handoff` 在最终释放、支撑与静止时适用。按未取整的三维欧氏距离比较 |
 | `tests/acceptance.py` | `MIN_SUCCESS_RATE`、`ACCEPTANCE_SEED_START`、`ACCEPTANCE_SEED_COUNT`、`ACCEPTANCE_STEPS`、`DEFAULT_WORKERS` | 0.99、10000、100、500 步、3 进程。`ACCEPTANCE_SEEDS` 默认覆盖 10000 至 10099 |
 
-正式验收由 [tests/acceptance.py](../tests/acceptance.py) 执行。2 个后端 × 2 个机器人 × 5 个任务，每组独立跑 100 次，共 2,000 条。每条固定 500 步，关闭提前停止、窗口和 RGB。异常和失败计入分母，缺步会使整组不通过。最低成功次数按样本量乘十进制成功率向上取整。`quality.assess` 检查单条历史记录，`summarize` 统计同组误差和失败种子。具体任务成败由 `tasks/` 根据物理证据重建。
+正式验收由 [tests/acceptance.py](../tests/acceptance.py) 执行。2 个后端 × 2 个机器人 × 5 个任务，每组独立跑 100 次，共 2,000 条。每条固定 500 步，关闭提前停止、窗口和 RGB。异常和失败计入分母，缺步会使整组不通过。最低成功次数按样本量乘十进制成功率向上取整。`quality.assess` 组织单条记录复核。`tasks/` 按物理证据重建任务，`evaluation/dataset/` 核对结构、对齐和标签。`evaluation/pipeline/` 统计误差、失败种子并检查验收标准，拒绝缺失、重复、乱序或不完整的记录。详见[评估模块](EVALUATION.md)。
 
 ### 旧数据怎么读
 
@@ -181,7 +191,7 @@ ManiSkill 单臂 Panda 继承原生采样，双臂沿用 Torch 随机数顺序�
 
 默认值回归测试用固定预期值检测意外改动。实验时应区分实验预期和仓库默认值。单次回归无法证明正式验收成功率。
 
-## 本次验证
+## 配置重构时的验证
 
 - 原有 31 项测试与 [10 项配置测试](../tests/test_configs.py) 共 41 项通过，无跳过。覆盖独立导入、跨目录、旧导入路径、CLI 覆盖、非法参数、实例隔离、真实时钟、存储、历史兼容及异常计数。
 - 以 `2a1bc25` 为对照，比较 20 条常规轨迹、8 条指定目标批量轨迹和 2 条实时预览轨迹。30 对 HDF5 的值、属性、类型、分块和压缩一致，CSV 逐字节一致。18 对带图轨迹共 3,524 帧逐像素一致。

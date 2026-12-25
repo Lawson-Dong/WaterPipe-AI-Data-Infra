@@ -182,6 +182,4 @@ class BaseTask(ABC):
         """Reconstruct progress in isolation without modifying this live episode."""
         from .common.validation import validate_trajectory
 
-        check = type(self)(self.robot, self.schema)
-        check.tolerance_m = self.tolerance_m
-        return validate_trajectory(check, states)
+        return validate_trajectory(self, states)

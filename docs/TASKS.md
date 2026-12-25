@@ -1,6 +1,6 @@
 # 任务模块与迁移记录
 
-在 [README 的架构图](../README.md#four-core-modules) 查看模块关系。启动命令、参数和新增任务、型号、后端的操作步骤也见 [README](../README.md)。[完整源文件树](#完整源文件树)列在文末。可调参数及使用示例见 [配置管理](CONFIGS.md)。
+在 [README 的架构图](../README.md#module-responsibilities) 查看模块关系。启动命令、参数和新增任务、型号、后端的操作步骤也见 [README](../README.md)。[完整源文件树](#完整源文件树)列在文末。可调参数及使用示例见[配置管理](CONFIGS.md)。系统表现与记录质量的区分见[评估模块](EVALUATION.md)。
 
 ## 从命令到轨迹
 
@@ -11,7 +11,8 @@
 5. `SimulationState.stage` 是已经观测到的进度。策略的 `phase` 为当前要执行的动作。比如空中交接时，控制器可以在接近方块时开始闭爪，只有接触检测确认两臂在规定高度连续共同夹持达到 `SHARED_FRAMES`（默认两帧），任务才能进入阶段 2。撤离动作完成仍须检查方块是否稳定。
 6. `success` 表示当前状态满足任务，`failed` 表示到达步数上限仍未完成。`metrics()` 还给出阶段、三维误差和共同夹持计数。`--stop-on-success` 决定是否提前终止。v2/v3 的奖励对应动作之后的成功标记，截断仍由步数上限决定。
 7. [SensorManager](../data_collection/sensors.py) 复用初态和每次步进后的状态，按仿真时钟同步机器人、物体和可选 RGB 数据。它不调用任务判定。`Episode.record` 将同一帧的观察、原生状态和任务结果放入缓存，`Episode.transition` 单独记录动作与结果。详见 [README 的传感器管理说明](../README.md#sensor-management)。
-8. 写入后，`inspect_episode` 校验结构和对齐，再调用 `validate_task`。`BaseTask.validate_trajectory` 使用独立实例读取物理证据，避免影响在线任务。`TaskAssessment` 保存结果、米制误差、失败原因和交接信息。`assess` 与 `verify` 共用验证过程，离线检查不需要加载仿真 SDK。
+8. `inspect_episode` 把形状、数值、转移和图像样本交给 [evaluation/dataset](../evaluation/dataset/) 检查。`validate_task` 准备物理证据，`tasks/common/validation.py` 用独立实例按原规则重建。`check_labels` 比较 v2/v3 阶段和成功标志。`TaskAssessment` 保存结果、米制误差、失败原因和交接信息。
+9. `assess` 与 `verify` 共用验证过程。离线检查不加载仿真 SDK。任务失败且记录真实的轨迹可以通过检查。`evaluation/pipeline/` 仍将其计为失败。重建复用了任务规则，检验规则本身需依赖预先确定答案的独立案例。
 
 ## 文件迁移对照
 
@@ -25,7 +26,7 @@
 | `robotics_model/common/environment.py` | 保留原接口，别名、前缀、环境选择和缺失历史字段的解析迁入工厂。兼容常量是内置任务的快照，运行时查询用 `list_tasks` 等函数 |
 | `robotics_model/common/registry.py` | 保留型号与策略选择，臂数来自 `TaskSpec`。`two_robot.py` 依据释放要求选择原有放下或保持动作 |
 | `data_collection/runner.py`、`replay.py` | 运行和回放分别调用 `resolve_task`、`recorded_task`，文件名仍使用原前缀 |
-| `data_collection/trajectory.py`、`validation.py`、`quality.py` | 文件和数组检查、证据读取、统计与输出留在采集层。阶段重建迁入 [common/validation.py](../tasks/common/validation.py)。任务专属的交接顺序检查随各任务类迁移 |
+| `data_collection/trajectory.py`、`validation.py`、`quality.py` | 采集层保留文件读写、证据准备、流程调度和输出。[common/validation.py](../tasks/common/validation.py) 重建阶段，交接顺序检查保留在各任务类。通用数据检查和系统统计分别位于 [dataset](../evaluation/dataset/) 和 [pipeline](../evaluation/pipeline/) |
 | `tests/` | [test_tasks.py](../tests/test_tasks.py) 覆盖工厂、实例隔离、边界和伪造记录。物理、运动学与正式验收脚本改用任务公共接口 |
 
 ### 任务代码怎么找
@@ -35,7 +36,7 @@
 | [tasks/__init__.py](../tasks/__init__.py) | 对外导出工厂、接口和兼容常量 |
 | [task_interface.py](../tasks/task_interface.py) | 定义不可变 `TaskSpec`、单帧证据 `TaskFrame`、验证结果 `TaskAssessment` 和每个回合独立的 `BaseTask` |
 | [task_factory.py](../tasks/task_factory.py) | 唯一的类注册表，负责注册、列举、解析、读规格、创建和采样分派 |
-| [common/](../tasks/common/) | 兼容导出配置常量，执行采样和逐帧复核 |
+| [common/](../tasks/common/) | 兼容导出配置常量，执行采样和逐帧物理重建 |
 | [single_arm/](../tasks/single_arm/) | [pick](../tasks/single_arm/pick/__init__.py) 保持抓取，[pick_place](../tasks/single_arm/pick_place/__init__.py) 要求先持物抬升、再稳定放下 |
 | [dual_arm/__init__.py](../tasks/dual_arm/__init__.py) | 仅共享桌面接力的中途阶段 |
 | [dual_arm/tabletop_relay](../tasks/dual_arm/tabletop_relay/__init__.py) | 对外仍叫 `dual_arm`。B 必须重新抬起，随后在目标处触桌、放下并撤离 |
@@ -53,7 +54,7 @@
 - v3 根据真实夹持、TCP、速度、物体姿态、桌面支撑和静止记录逐帧重建，拒绝与物理证据冲突的阶段或成功标记。中间接触仍按原 25 mm 范围判断。`pick_place`、`dual_arm`、`air_handoff` 最终均须满足三维误差 ≤ 0.001 m，并满足对应的阶段、桌面支撑、松爪、撤离和静止条件。`pick` 和 `table` 的保持目标容差为 25 mm。
 - 位置误差以方块中心和目标中心的三维差向量计算。末帧使用双精度直接判定。中间阶段仅在原生记录为单精度且位置能无损还原时还原精度，以免改变临界帧。HDF5 保持 T+1 个状态、T 个动作，CSV 初态动作和奖励留空。
 
-## 本次验证范围
+## 任务重构时的验证范围
 
 以下数字对应早期任务模块迁移。配置管理重构的结果见 [README](../README.md#configuration-refactor-results)。
 
@@ -128,11 +129,23 @@ ManiSkill3/
 │   ├── Apache-2.0.txt
 │   ├── ASSET_LICENSES.md
 │   ├── CONFIGS.md
+│   ├── EVALUATION.md
 │   ├── LEGACY_MANISKILL.md
 │   ├── pickplace_preview.png
 │   ├── preview.png
 │   ├── TASKS.md
 │   └── two_robot_preview.png
+├── evaluation/
+│   ├── dataset/
+│   │   ├── __init__.py
+│   │   ├── consistency.py
+│   │   └── integrity.py
+│   ├── pipeline/
+│   │   ├── __init__.py
+│   │   ├── acceptance.py
+│   │   ├── metrics.py
+│   │   └── replay.py
+│   └── __init__.py
 ├── robotics_model/
 │   ├── common/
 │   │   ├── __init__.py
@@ -226,6 +239,7 @@ ManiSkill3/
 │   ├── acceptance.py
 │   ├── test_backends.py
 │   ├── test_configs.py
+│   ├── test_evaluation.py
 │   ├── test_kinematics.py
 │   ├── test_sensors.py
 │   └── test_tasks.py

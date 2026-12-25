@@ -4,7 +4,7 @@ Generate robot manipulation trajectories on Windows with **ManiSkill 3** or **Mu
 
 Scripted controllers use the simulated state, geometric Jacobians and contact feedback to plan motion. These controllers generate the data directly, without a trained reinforcement learning or imitation learning model.
 
-[Quick start](#quick-start) · [Tasks and controls](#tasks-and-controls) · [Data and replay](#data-and-replay) · [Configuration](#configuration) · [Architecture](#architecture) · [Sensor management](#sensor-management) · [Validation](#validation) · [Development](#development) · [Asset licenses](#asset-licenses)
+[Quick start](#quick-start) · [Tasks and controls](#tasks-and-controls) · [Data and replay](#data-and-replay) · [Configuration](#configuration) · [Architecture](#architecture) · [Sensor management](#sensor-management) · [Evaluation](#evaluation) · [Validation](#validation) · [Development](#development) · [Asset licenses](#asset-licenses)
 
 ## Quick start
 
@@ -207,14 +207,18 @@ For example, this records two episodes with explicit seeds 41 and 42, regardless
 
 ## Architecture
 
-### Four core modules
+### Module responsibilities
 
 | Module | Responsibility | Main inputs and outputs |
 | --- | --- | --- |
 | [simulation_backend](simulation_backend/backend_interface.py) | Run the simulation | Build the scene, execute actions and return joint states, object poses, contacts, support and camera frames. |
 | [robotics_model](robotics_model/common/registry.py) | Decide how the robot moves | Use the model, task specification and physical state to plan motion, solve inverse kinematics and control the gripper. |
-| [tasks](tasks/task_interface.py) | Define and evaluate the task | Sample goals, track observed progress, evaluate success or failure and independently validate recorded trajectories. |
-| [data_collection](data_collection/runner.py) | Collect and inspect data | Coordinate episodes, synchronize sensor samples, write HDF5, export CSV, replay actions and aggregate quality metrics. |
+| [tasks](tasks/task_interface.py) | Define and evaluate the task | Sample goals, advance the task, assign success and reconstruct the same rules from recorded evidence. |
+| [data_collection](data_collection/runner.py) | Collect and inspect data | Coordinate episodes, read sensors and files, write HDF5, export CSV and replay actions. |
+| [configs](configs/) | Supply shared settings | Define runtime defaults, historical format rules, numerical tolerances and acceptance thresholds. |
+| [evaluation/pipeline](evaluation/pipeline/) | Measure production performance | Calculate distances and group statistics, grade acceptance runs and compare replay values. |
+| [evaluation/dataset](evaluation/dataset/) | Check recording quality | Validate layout, numerical values, time alignment and agreement between recorded and reconstructed labels. |
+| [tests](tests/) | Exercise the system | Define independent test cases, run simulations and write acceptance reports. |
 
 ```mermaid
 flowchart TB
@@ -232,6 +236,21 @@ flowchart TB
         Record --> Replay
         Record --> CSV["hdf5_to_csv"]
     end
+    subgraph Evaluation["evaluation"]
+        Integrity["dataset · integrity"]
+        Consistency["dataset · consistency"]
+        Metrics["pipeline · metrics"]
+        Acceptance["pipeline · acceptance"]
+        Compare["pipeline · replay"]
+    end
+    Record -->|shapes, blocks and sampled frames| Integrity
+    Record -->|arrays and metadata| Consistency
+    Task -->|recorded and reconstructed labels| Consistency
+    Review -->|prepared results| Metrics
+    Replay -->|recorded and actual values| Compare
+    Tests["tests/acceptance · run and report"] --> Run
+    Tests -->|attempts| Acceptance
+    Tests -->|graded records| Metrics
     subgraph Tasks["tasks"]
         TaskFactory["task_factory · resolve IDs and create tasks"]
         Task["BaseTask · single-arm and dual-arm rules"]
@@ -271,7 +290,11 @@ flowchart TB
     Signals --> Sensors
     Signals --> Record
     Goals --> Rules
-    Goals --> Review
+    Goals --> Acceptance
+    Goals --> Metrics
+    Signals --> Integrity
+    Signals --> Consistency
+    Signals --> Compare
     Motion --> Models
     Motion --> Controller
     Record --> Header["metadata · validated recording settings"]
@@ -382,13 +405,17 @@ ManiSkill3/
 ├── data_collection/
 │   ├── runner.py   sensors.py   trajectory.py   metadata.py   validation.py   quality.py
 │   └── replay.py   hdf5_to_csv.py   inspect_episode.ipynb
+├── evaluation/
+│   ├── __init__.py
+│   ├── pipeline/   __init__.py   metrics.py   acceptance.py   replay.py
+│   └── dataset/   __init__.py   integrity.py   consistency.py
 ├── collected_data/   data/   data_csv/
 ├── configs/
 │   ├── __init__.py   runtime.py   backend.py   camera.py   sensors.py   object.py
 │   ├── task.py   dataset.py   acceptance.py   paths.py
 │   └── robots/   __init__.py   franka_panda.py   ur5.py
-├── tests/   test_configs.py   test_sensors.py   test_tasks.py   test_backends.py   test_kinematics.py   acceptance.py
-├── docs/   CONFIGS.md   TASKS.md   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
+├── tests/   test_evaluation.py   test_configs.py   test_sensors.py   test_tasks.py   test_backends.py   test_kinematics.py   acceptance.py
+├── docs/   EVALUATION.md   CONFIGS.md   TASKS.md   ACCEPTANCE.md   ASSET_LICENSES.md   Apache-2.0.txt   LEGACY_MANISKILL.md
 ├── LICENSE
 ├── README.md
 └── requirements.txt
@@ -405,7 +432,7 @@ Each task package keeps its implementation in `__init__.py`. The [task migration
 - The [robot registry](robotics_model/common/registry.py) looks up model parameters in `ROBOTS`. `policy_for` selects a controller by model, task and arm count. Controllers read the shared state and return actions to the collection loop. They have no direct simulator SDK dependency.
 - Each `robot_config.py` combines the model’s joint order, limits and TCP geometry with the home pose, base locations, gripper and action scales in [configs/robots](configs/robots/). Shared controllers choose grasp faces from cube orientation and track targets with damped least squares. Model-specific policies tune damping, clearance, lowering and release.
 - The [classic UR5 DH parameters](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics/) give a shoulder height of 89.159 mm, link lengths of 425 and 392.25 mm, and wrist offsets of 109.15, 94.65 and 82.3 mm. URDF and MJCF share the classic UR5 joint frames and geometry. The custom parallel gripper opens to 80 mm and places the TCP 103.4 mm from the flange. These dimensions apply to the classic UR5 only.
-- The collection layer writes episodes in chunks, checks integrity, evaluates each trajectory and exports CSV. HDF5 retains the native simulator state. Training, dataset curation, deduplication and customer delivery remain outside the current implementation.
+- The collection layer writes episodes in chunks and exports CSV. It passes metadata, arrays and samples to the evaluation functions before publishing a file. HDF5 retains the native simulator state. Training, dataset curation, deduplication and customer delivery remain outside the current implementation.
 
 ### Task factory and lifecycle
 
@@ -481,17 +508,46 @@ with create_backend("mujoco", config) as env:
 
 `get_robot_state(0)` returns A. In a dual-arm scene, `get_robot_state(1)` returns B. Use `viewer=True` and call `render()` for live display. `get_camera_data()` returns an RGB image without overlays. The context manager calls `close()` to release simulation and rendering resources.
 
+## Evaluation
+
+A failed grasp can be a valid recording. Use `assess(path)` to check one file and read its outcome. Use `summarize(records)` on one backend, robot, task and schema at a time. Both imports from `data_collection.quality` still work.
+
+| Question | Implementation | Interpretation |
+| --- | --- | --- |
+| Did the system achieve the task? | [Metrics](evaluation/pipeline/metrics.py) and [acceptance](evaluation/pipeline/acceptance.py) | Count every attempt, including failures and exceptions. Compute distance statistics from finite measurements, including measured failures. Check each group separately. |
+| Can it repeat the trajectory? | [Replay comparisons](evaluation/pipeline/replay.py) | Compare the clock, state channels and transitions supplied by the same-backend replay driver. |
+| Did the file capture the episode correctly? | [Integrity](evaluation/dataset/integrity.py) and [consistency](evaluation/dataset/consistency.py) | Check fields, samples, time alignment and labels. A forged positive label paired with a matching reward can still contradict the recorded physical evidence. |
+| Are the task rules themselves correct? | [Independent boundary cases](tests/test_evaluation.py) and [task tests](tests/test_tasks.py) | Compare outcomes with expectations set in advance. Online and offline use the same rules, so agreement alone cannot detect a shared mistake. |
+
+The [evaluation guide in Chinese](docs/EVALUATION.md) covers formulas, data flow, historical evidence, code migration and how to add checks. Aggregate classifier reliability, dataset diversity and downstream training utility remain future work.
+
 ## Validation
 
 ### Offline validation
 
-[Trajectory checks](data_collection/trajectory.py) cover fields, dimensions, timestamps, rewards and episode boundaries. The [data reader](data_collection/validation.py) passes the recorded evidence and flags to the [task validator](tasks/common/validation.py). A separate task instance reconstructs progress without changing the running episode or loading a simulator SDK.
+[Trajectory inspection](data_collection/trajectory.py) passes field shapes, numerical blocks and up to three sampled RGB frames to [dataset checks](evaluation/dataset/). The [data reader](data_collection/validation.py) prepares physical evidence and restores native precision where lossless. The [task validator](tasks/common/validation.py) reconstructs progress in an isolated task instance and calls `check_labels` for each v2/v3 state. No simulator SDK is required.
 
 | Schema | What the validator can establish |
 | --- | --- |
 | v3 | Rebuilds each stage and success flag from grasps, joint positions and speeds, TCP poses, cube and goal positions, table support and cube stability. It checks transfer order and rejects inconsistent stage or success flags. |
 | v2 | Preserves the historical Panda contacts, stages, 25 mm target tolerance and hold rules. The file omits the stationary flag, so some unsuccessful placement frames require same-backend replay for a full check. |
 | v1 | Uses original ManiSkill Panda Gym success, rewards and termination during replay. Offline checks use available position, release, retreat and transfer evidence. Missing table support and object velocity cannot be reconstructed from these files. A dual-arm v1 file without a `handoff` attribute defaults to `table`. |
+
+### Evaluation refactor results
+
+The Windows CPU run passed **61 tests with no skips**, including 20 [evaluation tests](tests/test_evaluation.py). The baseline for matching recordings was `f193e86`.
+
+| Check | Result |
+| --- | --- |
+| Physics and replay | All 20 backend, robot and task combinations finished successfully at seed 0 with 200 actions. Maximum released placement error was 0.948279 mm. The 20 fixed runs, eight early stops with custom goals and eight historical recordings (four v1, four v2) passed same-backend replay. |
+| Live display and recording | MuJoCo UR5 air handoff and ManiSkill Panda placement each presented and recorded 201 frames using OpenGL. |
+| Output comparison | All 30 pairs matched in HDF5 attributes, arrays, shapes, dtypes, chunking and compression. CSV bytes matched. All 3,524 RGB frames across 18 pairs matched pixel for pixel. |
+| Failure handling | A separate 200-step MuJoCo UR5 air handoff with both grippers kept open failed, validated and replayed. Both revisions produced the same data, final error and reason. Changing both success and reward in a failed placement copy still triggered a label error. |
+| Notebook | The project kernel executed both cells, rendered two figures and reproduced the original per-frame distances exactly. |
+| Acceptance runner | Two 500-step attempts per group for ManiSkill Panda tabletop relay and MuJoCo UR5 air handoff (seeds 10000 and 10001) reproduced the archived second-run errors. Attempt logs and JSON and Markdown reports were generated in a temporary directory. |
+| Historical acceptance | All 4,000 archived HDF5 outcomes, raw errors and reasons agreed with the attempt logs, including 13 failures. All 40 group summaries and decisions matched the baseline. The first run passed 19 groups and the second passed 20. |
+
+This review reused the [two archived runs](docs/ACCEPTANCE.md). No new 2,000-episode formal run was performed. These regression samples cannot establish a new production success rate.
 
 ### Configuration refactor results
 
@@ -539,13 +595,14 @@ The local CPU regression on December 24, 2026 covered all **20 combinations** of
 | Rule and sampling checks | 515 procedural samples and 30,000 synthetic state transitions matched the previous implementation. |
 | Read-only archive review | All 2,013 historical results matched the original outcomes, errors and failure reasons, including 13 earlier failures. |
 
-See the [task migration report](docs/TASKS.md#%E6%9C%AC%E6%AC%A1%E9%AA%8C%E8%AF%81%E8%8C%83%E5%9B%B4) for the per-combination measurements. The refactor did not rerun the full 2,000-episode acceptance suite. One run per combination cannot establish a 99% success rate. The [historical acceptance report](docs/ACCEPTANCE.md) covers an earlier version.
+See the [task migration report](docs/TASKS.md#%E4%BB%BB%E5%8A%A1%E9%87%8D%E6%9E%84%E6%97%B6%E7%9A%84%E9%AA%8C%E8%AF%81%E8%8C%83%E5%9B%B4) for the per-combination measurements. The refactor did not rerun the full 2,000-episode acceptance suite. One run per combination cannot establish a 99% success rate. The [historical acceptance report](docs/ACCEPTANCE.md) covers an earlier version.
 
 ### Run the tests
 
 ```bat
 cd /d D:\ManiSkill3
 .\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest tests.test_evaluation -v
 .\.venv\Scripts\python.exe -m unittest tests.test_configs -v
 .\.venv\Scripts\python.exe -m unittest tests.test_sensors -v
 .\.venv\Scripts\python.exe -m unittest tests.test_tasks -v
@@ -564,7 +621,7 @@ set OMP_NUM_THREADS=1
 .\.venv\Scripts\python.exe -m tests.acceptance --workers 3
 ```
 
-The [acceptance settings](configs/acceptance.py) control the per-group threshold. The suite rounds the required count up using decimal arithmetic. Failed attempts and exceptions remain in the denominator. A missing or incomplete run prevents a group from passing. With the default settings, the suite runs seeds 10000 through 10099 for every backend, robot and task combination. Each episode runs 500 actions with randomized initial conditions and goals, no window, no RGB and no early stopping. **Each combination must pass at least 99 of its 100 attempts.** The three placement tasks also require a final 3D error of at most 1 mm for every successful episode.
+The [acceptance settings](configs/acceptance.py) control the per-group threshold. The suite rounds the required count up using decimal arithmetic. Failed attempts and exceptions remain in the denominator. The [group checks](evaluation/pipeline/acceptance.py) reject missing, duplicate or out-of-order seeds and incomplete episodes. With the default settings, the suite runs seeds 10000 through 10099 for every backend, robot and task combination. Each episode runs 500 actions with randomized initial conditions and goals, no window, no RGB and no early stopping. **Each combination must pass at least 99 of its 100 attempts.** The three placement tasks also require a final 3D error of at most 1 mm for every successful episode.
 
 Each run creates a new timestamped directory under `.cache\acceptance\`. The top-level `report.md` and `report.json` summarize all attempts. Each group includes seed-named HDF5 and CSV files, an `attempts.jsonl` file with unrounded errors and decisions, and `summary.json` with the success rate, mean, median, P95, maximum error, tolerance violations and failure reasons.
 
@@ -631,6 +688,10 @@ In VS Code, select `.venv\Scripts\python.exe` as the interpreter and `Python 3.1
 5. Add [sensor tests](tests/test_sensors.py) for enabled and disabled modes, timing, errors and resets. Run [integration tests](tests/test_backends.py) for each supported backend, including replay and comparisons with the original channels.
 
 Depth, segmentation, wrist and multi-view cameras, force/torque, tactile and IMU streams are future extensions.
+
+### Add an evaluation metric
+
+Put system-level measures in `evaluation/pipeline/` and recording checks in `evaluation/dataset/`. Use configured thresholds and prepared values. Keep file access in `data_collection/` and simulation in the runner. Add passing, failing and boundary cases to [test_evaluation.py](tests/test_evaluation.py). See the [extension procedure](docs/EVALUATION.md#%E6%89%A9%E5%B1%95%E6%AD%A5%E9%AA%A4).
 
 ### Add a data format
 

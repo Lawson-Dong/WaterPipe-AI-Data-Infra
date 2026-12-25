@@ -10,7 +10,8 @@ if __name__ == "__main__" and not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from configs.dataset import LEGACY_BACKEND, REPLAY_ATOL
+from configs.dataset import LEGACY_BACKEND
+from evaluation.pipeline.replay import check_clock, compare_state, compare_transition
 from simulation_backend import create_backend
 from simulation_backend.types import CONTROL
 from data_collection.metadata import recorded_config
@@ -28,9 +29,7 @@ def replay(path: Path) -> None:
         config = recorded_config(attrs)
         schema, legacy = config.schema, config.legacy
         with create_backend(attrs.get("backend", LEGACY_BACKEND), config) as backend:
-            if (backend.simulation_frequency != config.clock.simulation_hz
-                    or backend.control_frequency != config.clock.control_hz):
-                raise ValueError("Backend cannot reproduce the recorded clock")
+            check_clock(config.clock, backend.simulation_frequency, backend.control_frequency)
             state = backend.reset(int(attrs["seed"]))
             n = len(h5["actions"])
             for t in range(n + 1):
@@ -46,15 +45,14 @@ def replay(path: Path) -> None:
                 if not legacy:
                     actual.update(raw_state=state.raw_state, stage=state.stage,
                                   on_table=state.cube.on_table, timestamps=state.time)
-                for key, value in actual.items():
-                    np.testing.assert_allclose(value, h5[key][t], atol=REPLAY_ATOL, err_msg=f"{key} at state {t}")
+                recorded = {key: h5[key][t] for key in actual}
+                compare_state(recorded, actual, t)
                 if t == n:
                     break
                 move = backend.step(h5["actions"][t])
                 state = move.state
-                np.testing.assert_allclose(move.reward, h5["rewards"][t], atol=REPLAY_ATOL)
-                np.testing.assert_equal(move.terminated, bool(h5["terminated"][t]))
-                np.testing.assert_equal(move.truncated, bool(h5["truncated"][t]))
+                expected = (h5["rewards"][t], bool(h5["terminated"][t]), bool(h5["truncated"][t]))
+                compare_transition(expected, (move.reward, move.terminated, move.truncated), t)
     print(f"Replay OK: {path} | {summary}")
 
 

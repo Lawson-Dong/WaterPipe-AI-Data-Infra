@@ -1,18 +1,17 @@
 """Single-episode HDF5 recording and validation for tabletop manipulation."""
 
 from collections import defaultdict
-from pathlib import Path
-
 import json
+from pathlib import Path
 
 import h5py
 import numpy as np
 
 from configs import dataset as settings
-from configs.sensors import TIMESTAMP_ATOL_S
 from data_collection.metadata import recorded_config, recorded_rgb_shape
 from data_collection.sensors import SensorFrame
-from data_collection.validation import validate_task
+from data_collection.validation import read_task_fields, validate_task
+from evaluation.dataset import consistency, integrity
 from robotics_model.common.registry import ROBOTS
 from simulation_backend.types import SimulationState, Transition
 from tasks import TaskAssessment
@@ -83,92 +82,61 @@ def verify(path: Path) -> str:
     return inspect_episode(path)[0]
 
 
+def _check_blocks(h5, name: str) -> None:
+    """Bound memory for wide channels that task reconstruction does not use."""
+    field = h5[name]
+    size = settings.STATE_BUFFER_ACTIONS
+    for start in range(0, len(field), size):
+        block = field[start:start + size]
+        integrity.check_numeric(name, block)
+        if name == "actions":
+            consistency.check_actions(block)
+
+
 def inspect_episode(path: Path) -> tuple[str, TaskAssessment]:
-    """Check the file structure before independently reconstructing task progress."""
+    """Prepare one recording for the dataset checks, then format its task outcome."""
     with h5py.File(path, "r") as h5:
-        n = len(h5["actions"])
-        if n == 0:
-            raise ValueError("Empty episode")
-        config = recorded_config(h5.attrs)
+        attrs = dict(h5.attrs)
+        shapes = {name: field.shape for name, field in h5.items() if isinstance(field, h5py.Dataset)}
+        integrity.check_header(attrs, shapes)
+        config = recorded_config(attrs)
         arms, schema = config.arms, config.schema
         spec = ROBOTS[config.robot_id]
+        lengths = integrity.check_layout(shapes, attrs, spec, arms, schema,
+                                         joint_names=json.dumps(spec.joint_names))
         rgb_shape = recorded_rgb_shape(h5)
-        if (schema < 3 and ("cube_stationary" in h5 or "placement_tolerance" in h5.attrs)
-                or schema == 1 and "raw_state" in h5):
-            raise ValueError("Inconsistent schema_version")
-        widths = {
-            "obs": h5.attrs["obs_dim"], "qpos": spec.state_dim * arms, "qvel": spec.state_dim * arms, "tcp_pose": 7 * arms,
-            "cube_pose": 7, "goal_pos": 3, "is_grasped": 0, "success": 0,
-            "actions": spec.action_dim * arms, "rewards": 0, "terminated": 0, "truncated": 0,
-        }
-        if arms == 2:
-            widths["arm_grasped"] = arms
-        if schema == 3:
-            widths["cube_stationary"] = 0
-            expected = dict(robot_model=spec.model, joint_names=json.dumps(spec.joint_names),
-                            arm_dof=spec.dof, action_dim=spec.action_dim*arms,
-                            observation_dim=spec.observation_dim(arms), gripper_type=spec.gripper_type)
-            for key, value in expected.items():
-                if h5.attrs.get(key) != value:
-                    raise ValueError(f"Invalid v3 metadata: {key}")
-        if schema in (2, 3):
-            required = ("backend", "backend_version", "robot_model", "task_name", "seed",
-                        "simulation_frequency", "control_frequency", "control_mode", "camera_config",
-                        "raw_state_format", "reward_mode")
-            if not all(key in h5.attrs for key in required):
-                raise ValueError("Incomplete episode metadata")
-            raw = h5["raw_state"]
-            if raw.ndim != 2 or raw.shape[1] == 0:
-                raise ValueError("Missing native state")
-            widths.update(raw_state=raw.shape[1], timestamps=0, stage=0, on_table=0)
-            if widths["obs"] != spec.observation_dim(arms):
-                raise ValueError("Inconsistent observation width")
-        elif schema != 1:
-            raise ValueError(f"Unsupported schema {schema}")
-        for key, width in widths.items():
-            count = n if key in ("actions", "rewards", "terminated", "truncated") else n + 1
-            shape = (count, width) if width else (count,)
-            if h5[key].shape != shape or not np.isfinite(h5[key][:]).all():
-                raise ValueError(f"Invalid dataset: {key}")
-        if arms == 2 and not np.array_equal(h5["arm_grasped"][:].any(axis=1), h5["is_grasped"][:]):
-            raise ValueError("Inconsistent per-arm grasp flags")
-        if schema in (2, 3):
-            hz = config.clock.control_hz
-            if config.goal_xy is not None and not np.allclose(
-                    h5["goal_pos"][:, :2], config.goal_xy, rtol=1e-7, atol=1e-9):
-                raise ValueError("Inconsistent goal_override")
-            if not np.allclose(h5["timestamps"][:], np.arange(n + 1) / hz, atol=TIMESTAMP_ATOL_S, rtol=0):
-                raise ValueError("Timestamps out of alignment")
-            if not np.array_equal(h5["rewards"][:], h5["success"][1:]):
-                raise ValueError("Reward is not aligned with next-state success")
-            if not np.array_equal(h5["terminated"][:], h5["success"][1:] & h5.attrs["stop_on_success"]):
-                raise ValueError("Inconsistent termination")
-            for key in ("tcp_pose", "cube_pose"):
-                quats = h5[key][:].reshape(-1, 7)[:, 3:]
-                if not np.allclose(np.linalg.norm(quats, axis=1), 1., atol=1e-5):
-                    raise ValueError(f"Non-unit quaternion in {key}")
-        done = h5["terminated"][:] | h5["truncated"][:]
-        if done[:-1].any() or not done[-1]:
-            raise ValueError("Expected exactly one final episode boundary")
-        limit = config.steps
-        if n > limit or bool(h5["truncated"][-1]) != (n == limit):
-            raise ValueError("Time limit does not match the recording")
-        if not config.stop_on_success and (n != limit or h5["terminated"][-1]):
-            raise ValueError("Expected a fixed-length episode")
-        if np.abs(h5["actions"][:]).max() > 1:
-            raise ValueError("Action outside normalized bounds")
         if "rgb" in h5:
+            integrity.check_rgb_layout(shapes.get("rgb", ()), getattr(h5["rgb"], "dtype", None), rgb_shape)
+            lengths["rgb"] = shapes["rgb"][0]
+        consistency.check_alignment(lengths)
+        n = lengths["actions"]
+
+        for name in ("actions", "obs", "raw_state"):
+            if name in lengths:
+                _check_blocks(h5, name)
+        states = read_task_fields(h5, schema, arms)
+        transitions = {key: h5[key][:] for key in ("rewards", "terminated", "truncated")}
+        if schema >= 2:
+            transitions["timestamps"] = h5["timestamps"][:]
+        for fields in (states, transitions):
+            for name, values in fields.items():
+                integrity.check_numeric(name, values)
+        consistency.check_states(states, schema, config.goal_xy)
+        consistency.check_transitions(
+            states["success"], transitions["rewards"], transitions["terminated"], transitions["truncated"],
+            limit=config.steps, stop_on_success=config.stop_on_success,
+            control_hz=config.clock.control_hz, timestamps=transitions.get("timestamps"),
+        )
+
+        if "rgb" in lengths:
             frames = h5["rgb"]
-            if frames.shape != (n + 1, *rgb_shape) or frames.dtype != np.uint8:
-                raise ValueError("Invalid RGB layout")
-            if frames[0].std() < 1 or (n >= 10 and all(np.array_equal(frames[0], frames[i]) for i in (n//2, n))):
-                raise ValueError("Empty or static RGB output")
-        result = validate_task(h5, spec)
-        if schema == 3 and not np.isclose(h5.attrs["final_position_error"], result.error_m,
-                                          rtol=0., atol=1e-12):
-            raise ValueError("Incorrect final_position_error")
+            later = (frames[i] for i in (n // 2, n))
+            integrity.check_rgb_samples(frames[0], later, n)
+        result = validate_task(h5, spec, states=states)
+        if schema == 3:
+            consistency.check_final_error(attrs["final_position_error"], result.error_m)
         summary = (f"{n} steps | success={result.success} | "
-                   f"ever_grasped={bool(h5['is_grasped'][:].any())} | "
-                   f"holding_at_end={bool(h5['is_grasped'][-1])} | "
+                   f"ever_grasped={bool(states['is_grasped'].any())} | "
+                   f"holding_at_end={bool(states['is_grasped'][-1])} | "
                    f"final distance={result.error_m * 1000:.2f} mm{result.detail}")
         return summary, result
